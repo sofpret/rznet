@@ -1,129 +1,487 @@
 package id.rznet.monitor;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.view.Gravity;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
-import java.text.SimpleDateFormat;
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    private static final int BG = 0xFF0B0B0C, CARD = 0xFF151517, PANEL = 0xFF141310, LINE = 0xFF3A3120,
+            GOLD = 0xFFE8B931, TEXT = 0xFFF2EBD9, MUTED = 0xFFA89F88, GREEN = 0xFF6FD08C, RED = 0xFFFF5D5D,
+            ORANGE = 0xFFF2A33A;
+    private static final String[] PAGES = {"Pelanggan", "Log", "Koneksi"};
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final List<Customer> all = new ArrayList<>();
-    private final List<Customer> shown = new ArrayList<>();
-    private BaseAdapter adapter;
-    private static final int NAVY = 0xFF14213D, BG = 0xFFF1F3F8, INK = 0xFF1C2434,
-            GREY = 0xFF6B7385, GREEN = 0xFF15803D, RED = 0xFFC62828;
-    private TextView status, onCount, offCount, allCount;
-    private int show;
-    private EditText search;
+    private final ExecutorService oltWorker = Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable tick = this::poll;
+
     private SharedPreferences prefs;
-    private boolean loading;
+    private Typeface regular, bold;
+    private Drawer drawer;
+    private FrameLayout body;
+    private TextView title, summary, linkState;
+    private final TextView[] menu = new TextView[PAGES.length];
+    private int page, sort, direction = 1;
+    private boolean resumed, busy;
+    private String query = "", selected, error = "", updatedState = "Belum tersambung";
+
+    private final List<Customer> shown = new ArrayList<>();
+    private Map<String, Customer> customers = new HashMap<>();
+    private final List<Map<String, String>> logs = new ArrayList<>();
+    private BaseAdapter customerAdapter, logAdapter;
+    private final TextView[] heads = new TextView[3];
+    private final Map<String, TextView> detail = new HashMap<>();
+
+    // Hanya dipakai di thread worker.
+    private RouterOsApi api;
+    private List<Map<String, String>> secrets;
+    private Map<String, Customer> previous = new HashMap<>();
+    private long previousAt, secretsAt;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("router", MODE_PRIVATE);
+        regular = Typeface.createFromAsset(getAssets(), "ChakraPetch-Regular.ttf");
+        bold = Typeface.createFromAsset(getAssets(), "ChakraPetch-SemiBold.ttf");
 
-        LinearLayout root = column(0);
-        root.setBackgroundColor(BG);
-
-        LinearLayout header = column(16);
-        header.setBackgroundColor(NAVY);
+        LinearLayout main = column(0);
+        main.setBackgroundColor(BG);
         LinearLayout bar = row();
-        TextView title = label("RZNet Monitor", 20, Color.WHITE);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        bar.setPadding(dp(4), dp(4), dp(14), dp(4));
+        TextView burger = label("☰", 24, GOLD, false);
+        burger.setPadding(dp(14), dp(8), dp(14), dp(8));
+        burger.setContentDescription("Buka menu");
+        burger.setOnClickListener(v -> { hideKeyboard(); drawer.open(); });
+        bar.addView(burger);
+        title = label("", 20, GOLD, true);
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        bar.addView(action("Muat ulang", v -> refresh()));
-        bar.addView(action("Atur", v -> settings()));
-        header.addView(bar);
-        status = label("", 13, Color.rgb(176, 190, 214));
-        status.setPadding(0, dp(4), 0, dp(12));
-        header.addView(status);
-        LinearLayout stats = row();
-        onCount = stat(stats, "Online", GREEN, 1);
-        offCount = stat(stats, "Offline", RED, 2);
-        allCount = stat(stats, "Semua", NAVY, 0);
-        header.addView(stats);
-        root.addView(header);
+        summary = label("", 12, MUTED, false);
+        bar.addView(summary);
+        main.addView(bar);
+        View rule = new View(this);
+        rule.setBackgroundColor(GOLD);
+        main.addView(rule, new LinearLayout.LayoutParams(-1, dp(2)));
+        body = new FrameLayout(this);
+        main.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        search = new EditText(this);
-        search.setHint("Cari nama, IP, atau MAC");
-        search.setSingleLine();
-        search.setTextColor(INK);
-        search.setHintTextColor(GREY);
-        search.setTextSize(15);
-        search.setBackground(box(Color.WHITE));
-        search.setPadding(dp(14), dp(12), dp(14), dp(12));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, -2);
-        sp.setMargins(dp(12), dp(12), dp(12), dp(4));
-        root.addView(search, sp);
+        LinearLayout side = column(0);
+        side.setBackgroundColor(PANEL);
+        TextView brand = label("RZNET", 26, GOLD, true);
+        brand.setPadding(dp(20), dp(28), dp(20), dp(4));
+        side.addView(brand);
+        linkState = label(updatedState, 12, MUTED, false);
+        linkState.setPadding(dp(20), 0, dp(20), dp(20));
+        side.addView(linkState);
+        for (int i = 0; i < PAGES.length; i++) {
+            final int target = i;
+            menu[i] = label(PAGES[i], 16, TEXT, true);
+            menu[i].setPadding(dp(20), dp(16), dp(20), dp(16));
+            menu[i].setOnClickListener(v -> { drawer.close(); show(target); });
+            side.addView(menu[i], new LinearLayout.LayoutParams(-1, -2));
+        }
+        drawer = new Drawer(this, main, side);
+        setContentView(drawer);
+        show(prefs.contains("host") ? 0 : 2);
+    }
 
-        ListView list = new ListView(this);
-        list.setDivider(null);
-        list.setDividerHeight(dp(8));
-        list.setPadding(dp(12), dp(8), dp(12), dp(12));
-        list.setClipToPadding(false);
-        list.setSelector(android.R.color.transparent);
-        root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        poll();
+    }
 
-        adapter = new BaseAdapter() {
+    @Override
+    protected void onPause() {
+        resumed = false;
+        handler.removeCallbacks(tick);
+        worker.execute(this::disconnect);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        worker.shutdown();
+        oltWorker.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (drawer.isOpen()) drawer.close();
+        else if (selected != null) show(0);
+        else if (page != 0) show(0);
+        else super.onBackPressed();
+    }
+
+    // ---------- Pengambilan data ----------
+
+    private void poll() {
+        handler.removeCallbacks(tick);
+        if (!resumed || busy || !prefs.contains("host")) return;
+        busy = true;
+        final boolean wantLog = page == 1;
+        worker.execute(() -> {
+            try {
+                if (api == null) connect();
+                long now = SystemClock.elapsedRealtime();
+                if (secrets == null || now - secretsAt > 30000) {
+                    secrets = api.print("/ppp/secret/print",
+                            "=.proplist=name,comment,profile,service,disabled,last-caller-id,last-logged-out");
+                    secretsAt = now;
+                }
+                Map<String, Customer> result = Customer.merge(secrets,
+                        api.print("/ppp/active/print", "=.proplist=name,address,uptime,caller-id"),
+                        api.print("/interface/print", "=.proplist=name,tx-byte,rx-byte"),
+                        api.print("/ip/address/print", "=.proplist=address,interface"));
+                long at = SystemClock.elapsedRealtime();
+                for (Customer c : result.values()) c.rate(previous.get(c.name), (at - previousAt) / 1000.0);
+                previous = result;
+                previousAt = at;
+                List<Map<String, String>> log = wantLog
+                        ? api.print("/log/print", "=.proplist=time,topics,message") : null;
+                runOnUiThread(() -> {
+                    busy = false;
+                    error = "";
+                    customers = result;
+                    if (log != null) {
+                        logs.clear();
+                        for (int i = log.size() - 1; i >= 0 && logs.size() < 200; i--) logs.add(log.get(i));
+                    }
+                    update();
+                    schedule(4000);
+                });
+            } catch (Exception ex) {
+                disconnect();
+                runOnUiThread(() -> {
+                    busy = false;
+                    error = "Gagal: " + ex.getMessage();
+                    update();
+                    schedule(8000);
+                });
+            }
+        });
+    }
+
+    private void schedule(long delay) {
+        handler.removeCallbacks(tick);
+        if (resumed) handler.postDelayed(tick, delay);
+    }
+
+    private void connect() throws Exception {
+        RouterOsApi next = new RouterOsApi();
+        try {
+            next.connect(prefs.getString("host", ""), Integer.parseInt(prefs.getString("port", "8728")));
+            next.login(prefs.getString("user", ""), secret("pass"));
+        } catch (Exception e) {
+            next.close();
+            throw e;
+        }
+        api = next;
+    }
+
+    private void disconnect() {
+        if (api != null) try { api.close(); } catch (IOException ignored) { }
+        api = null;
+        secrets = null;
+    }
+
+    private String secret(String key) throws Exception {
+        String stored = prefs.getString(key, "");
+        return stored.isEmpty() ? "" : SecretStore.decrypt(stored);
+    }
+
+    // ---------- Halaman ----------
+
+    private void show(int target) {
+        page = target;
+        selected = null;
+        hideKeyboard();
+        body.removeAllViews();
+        detail.clear();
+        title.setText(PAGES[page]);
+        for (int i = 0; i < menu.length; i++) {
+            menu[i].setBackgroundColor(i == page ? GOLD : PANEL);
+            menu[i].setTextColor(i == page ? BG : TEXT);
+        }
+        if (page == 0) customerPage(); else if (page == 1) logPage(); else connectionPage();
+        update();
+        if (page == 1) poll();
+    }
+
+    private void update() {
+        int online = 0;
+        for (Customer c : customers.values()) if (c.online) online++;
+        summary.setText(customers.isEmpty() ? "" : online + " on · " + (customers.size() - online) + " off");
+        boolean ok = error.isEmpty() && !customers.isEmpty();
+        updatedState = !error.isEmpty() ? error : ok ? "● MikroTik tersambung" : "Belum tersambung";
+        linkState.setText(updatedState);
+        linkState.setTextColor(ok ? GREEN : error.isEmpty() ? MUTED : RED);
+        if (selected != null) updateDetail();
+        else if (page == 0) filter();
+        else if (page == 1 && logAdapter != null) logAdapter.notifyDataSetChanged();
+    }
+
+    private void customerPage() {
+        LinearLayout box = column(0);
+        EditText search = input("Cari pelanggan", query, InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        search.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            public void onTextChanged(CharSequence s, int a, int b, int c) { query = s.toString(); filter(); }
+            public void afterTextChanged(Editable e) { }
+        });
+        box.addView(search, margins(8, 8));
+        LinearLayout head = row();
+        head.setBackgroundColor(0xFF1C1A14);
+        for (int i = 0; i < 3; i++) {
+            final int column = i;
+            heads[i] = cell("", GOLD, i > 0, true);
+            heads[i].setOnClickListener(v -> {
+                direction = sort == column ? -direction : 1;
+                sort = column;
+                filter();
+            });
+            head.addView(heads[i], width(i));
+        }
+        box.addView(head);
+        customerAdapter = new Adapter() {
             public int getCount() { return shown.size(); }
-            public Object getItem(int i) { return shown.get(i); }
-            public long getItemId(int i) { return i; }
             public View getView(int i, View reuse, ViewGroup parent) {
-                LinearLayout card = reuse instanceof LinearLayout ? (LinearLayout) reuse : column(14);
-                card.removeAllViews();
-                card.setBackground(box(Color.WHITE));
+                LinearLayout line = (LinearLayout) reuse;
+                if (line == null) {
+                    line = row();
+                    for (int k = 0; k < 3; k++) line.addView(cell("", TEXT, k > 0, false), width(k));
+                }
                 Customer c = shown.get(i);
-                LinearLayout top = row();
-                TextView name = label(c.name, 16, INK);
-                name.setTypeface(Typeface.DEFAULT_BOLD);
-                top.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
-                top.addView(label(c.online ? "● Online" : c.disabled ? "● Nonaktif" : "● Offline",
-                        13, c.online ? GREEN : c.disabled ? GREY : RED));
-                card.addView(top);
-                if (!c.comment.isEmpty()) card.addView(label(c.comment, 13, GREY));
-                if (c.online) card.addView(label(c.ip + "  ·  aktif " + c.uptime, 14, INK));
-                else if (!c.disabled && !c.lastOut.isEmpty())
-                    card.addView(label("Terakhir putus " + c.lastOut, 14, INK));
-                if (!c.mac.isEmpty()) card.addView(label(c.mac, 12, GREY));
-                return card;
+                TextView name = (TextView) line.getChildAt(0);
+                name.setText("● " + c.name);
+                name.setTextColor(c.online ? GREEN : c.disabled ? MUTED : RED);
+                ((TextView) line.getChildAt(1)).setText("–");     // redaman menyusul
+                ((TextView) line.getChildAt(2)).setText(c.online ? Customer.speed(c.downRate) : "–");
+                return line;
             }
         };
-        list.setAdapter(adapter);
-        search.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            public void onTextChanged(CharSequence s, int a, int b, int c) { filter(); }
-            public void afterTextChanged(Editable e) {}
-        });
-
-        if (prefs.contains("host")) refresh(); else settings();
+        ListView list = list(customerAdapter);
+        list.setOnItemClickListener((p, v, i, id) -> detailPage(shown.get(i).name));
+        box.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        body.addView(box);
     }
 
-    private LinearLayout column(int dp) {
+    private void filter() {
+        if (customerAdapter == null) return;
+        String q = query.toLowerCase(Locale.ROOT);
+        shown.clear();
+        for (Customer c : customers.values())
+            if ((c.name + " " + c.comment + " " + c.ip + " " + c.mac).toLowerCase(Locale.ROOT).contains(q))
+                shown.add(c);
+        Comparator<Customer> by = (a, b) -> a.name.compareToIgnoreCase(b.name);
+        if (sort == 2) by = Comparator.<Customer>comparingDouble(c -> c.online ? c.downRate : -2).thenComparing(by);
+        // Kolom redaman belum ada datanya, urutkan menurut nama.
+        shown.sort(direction > 0 ? by : by.reversed());
+        String[] names = {"Nama", "Redaman", "Trafik"};
+        for (int i = 0; i < 3; i++)
+            heads[i].setText(names[i] + (sort == i ? (direction > 0 ? " ▲" : " ▼") : ""));
+        customerAdapter.notifyDataSetChanged();
+    }
+
+    private void detailPage(String name) {
+        hideKeyboard();
+        selected = name;
+        body.removeAllViews();
+        detail.clear();
+        title.setText("Detail");
+        LinearLayout box = column(14);
+        TextView back = label("← Kembali", 14, MUTED, false);
+        back.setPadding(0, 0, 0, dp(10));
+        back.setOnClickListener(v -> show(0));
+        box.addView(back);
+        box.addView(label(name, 22, GOLD, true));
+        value(box, "Status");
+        section(box, "Trafik");
+        value(box, "Download");
+        value(box, "Upload");
+        value(box, "Total download");
+        value(box, "Total upload");
+        section(box, "Koneksi");
+        value(box, "IP address");
+        value(box, "Gateway");
+        value(box, "MAC (caller-id)");
+        value(box, "Profile");
+        value(box, "Service");
+        value(box, "Uptime");
+        value(box, "Terakhir putus");
+        value(box, "Catatan");
+        section(box, "Optik");
+        value(box, "Redaman").setText("Menyusul");
+        TextView open = button("Buka router");
+        open.setOnClickListener(v -> openRouter());
+        box.addView(open, margins(0, 16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        body.addView(scroll);
+        updateDetail();
+    }
+
+    private void updateDetail() {
+        Customer c = customers.get(selected);
+        if (c == null) return;
+        set("Status", c.online ? "Online" : c.disabled ? "Nonaktif" : "Offline");
+        detail.get("Status").setTextColor(c.online ? GREEN : RED);
+        set("Download", c.online ? Customer.speed(c.downRate) + "bps" : "–");
+        set("Upload", c.online ? Customer.speed(c.upRate) + "bps" : "–");
+        set("Total download", Customer.size(c.download));
+        set("Total upload", Customer.size(c.upload));
+        set("IP address", c.ip);
+        set("Gateway", c.gateway);
+        set("MAC (caller-id)", c.mac);
+        set("Profile", c.profile);
+        set("Service", c.service);
+        set("Uptime", c.uptime);
+        set("Terakhir putus", c.lastOut);
+        set("Catatan", c.comment);
+    }
+
+    private void openRouter() {
+        Customer c = customers.get(selected);
+        if (c == null || !c.online || c.ip.isEmpty()) { toast("Pelanggan sedang offline"); return; }
+        String port = prefs.getString("webport", "80");
+        Intent view = new Intent(Intent.ACTION_VIEW,
+                Uri.parse("http://" + c.ip + (port.isEmpty() || port.equals("80") ? "" : ":" + port)));
+        try {
+            startActivity(new Intent(view).setPackage("com.android.chrome"));
+        } catch (ActivityNotFoundException noChrome) {
+            try { startActivity(view); }
+            catch (ActivityNotFoundException e) { toast("Tidak ada browser"); }
+        }
+    }
+
+    private void logPage() {
+        logAdapter = new Adapter() {
+            public int getCount() { return logs.size(); }
+            public View getView(int i, View reuse, ViewGroup parent) {
+                TextView t = reuse != null ? (TextView) reuse : label("", 13, TEXT, false);
+                t.setPadding(dp(12), dp(8), dp(12), dp(8));
+                Map<String, String> l = logs.get(i);
+                String message = l.getOrDefault("message", "");
+                String topics = l.getOrDefault("topics", "");
+                t.setText(l.getOrDefault("time", "") + "   " + message);
+                t.setTextColor(topics.contains("error") || topics.contains("critical")
+                        || message.contains("failure") ? RED
+                        : message.contains("disconnected") || message.contains("logged out") ? ORANGE
+                        : message.contains("connected") || message.contains("logged in") ? GREEN : TEXT);
+                return t;
+            }
+        };
+        body.addView(list(logAdapter));
+    }
+
+    private void connectionPage() {
+        int text = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        int hidden = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        LinearLayout box = column(12);
+
+        LinearLayout router = card("MikroTik");
+        EditText host = field(router, "IP MikroTik", prefs.getString("host", ""), text);
+        EditText port = field(router, "Port API", prefs.getString("port", "8728"), InputType.TYPE_CLASS_NUMBER);
+        EditText user = field(router, "User", prefs.getString("user", "monitor"), text);
+        EditText pass = field(router, prefs.contains("pass") ? "Password (tersimpan)" : "Password", "", hidden);
+        EditText web = field(router, "Port web modem pelanggan", prefs.getString("webport", "80"),
+                InputType.TYPE_CLASS_NUMBER);
+        TextView save = button("Simpan & konek");
+        save.setOnClickListener(v -> {
+            try {
+                SharedPreferences.Editor e = prefs.edit()
+                        .putString("host", host.getText().toString().trim())
+                        .putString("port", port.getText().toString().trim())
+                        .putString("user", user.getText().toString().trim())
+                        .putString("webport", web.getText().toString().trim());
+                String p = pass.getText().toString();
+                if (!p.isEmpty()) e.putString("pass", SecretStore.encrypt(p));
+                e.apply();
+                worker.execute(() -> { disconnect(); previous = new HashMap<>(); });
+                customers = new HashMap<>();
+                logs.clear();
+                error = "";
+                show(0);
+                toast("Tersimpan, menyambung...");
+                handler.post(tick);
+            } catch (Exception ex) {
+                toast("Gagal menyimpan: " + ex.getMessage());
+            }
+        });
+        router.addView(save, margins(0, 8));
+        box.addView(router);
+
+        LinearLayout olt = card("OLT Hioso");
+        EditText oltHost = field(olt, "IP OLT", prefs.getString("olt", ""), text);
+        EditText community = field(olt, "Community SNMP", prefs.getString("community", "public"), text);
+        TextView test = button("Simpan & tes");
+        TextView result = label("", 13, MUTED, false);
+        test.setOnClickListener(v -> {
+            String ip = oltHost.getText().toString().trim(), com = community.getText().toString().trim();
+            prefs.edit().putString("olt", ip).putString("community", com).apply();
+            result.setTextColor(MUTED);
+            result.setText("Menghubungi OLT...");
+            oltWorker.execute(() -> {
+                String message;
+                int color = GREEN;
+                try {
+                    message = "Tersambung: " + Snmp.get(ip, com, "1.3.6.1.2.1.1.1.0");   // sysDescr
+                } catch (Exception ex) {
+                    message = "Gagal: " + ex.getMessage();
+                    color = RED;
+                }
+                final String m = message;
+                final int col = color;
+                runOnUiThread(() -> { result.setText(m); result.setTextColor(col); });
+            });
+        });
+        olt.addView(test, margins(0, 8));
+        olt.addView(result);
+        box.addView(olt, margins(0, 10));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        body.addView(scroll);
+    }
+
+    // ---------- Komponen tampilan ----------
+
+    private abstract static class Adapter extends BaseAdapter {
+        public Object getItem(int i) { return i; }
+        public long getItemId(int i) { return i; }
+    }
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private LinearLayout column(int pad) {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
-        int px = dp(dp);
-        l.setPadding(px, px, px, px);
+        l.setPadding(dp(pad), dp(pad), dp(pad), dp(pad));
         return l;
-    }
-
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
     }
 
     private LinearLayout row() {
@@ -132,134 +490,120 @@ public class MainActivity extends Activity {
         return l;
     }
 
-    private TextView label(String text, int size, int color) {
+    private TextView label(String text, int size, int color, boolean strong) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(size);
         t.setTextColor(color);
+        t.setTypeface(strong ? bold : regular);
         return t;
     }
 
-    private GradientDrawable box(int color) {
+    private TextView cell(String text, int color, boolean right, boolean strong) {
+        TextView t = label(text, 14, color, strong);
+        t.setSingleLine();
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setGravity(right ? Gravity.END : Gravity.START);
+        t.setPadding(dp(10), dp(11), dp(10), dp(11));
+        return t;
+    }
+
+    private LinearLayout.LayoutParams width(int column) {
+        return column == 0 ? new LinearLayout.LayoutParams(0, -2, 1)
+                : new LinearLayout.LayoutParams(dp(column == 1 ? 96 : 90), -2);
+    }
+
+    private LinearLayout.LayoutParams margins(int side, int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.setMargins(dp(side), dp(top), dp(side), 0);
+        return p;
+    }
+
+    private GradientDrawable shape(int color, int stroke) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(dp(12));
+        g.setCornerRadius(dp(10));
+        g.setStroke(dp(1), stroke);
         return g;
     }
 
-    private TextView action(String text, View.OnClickListener click) {
-        TextView t = label(text, 14, Color.WHITE);
-        t.setPadding(dp(10), dp(12), dp(6), dp(12));
-        t.setOnClickListener(click);
-        return t;
-    }
-
-    /** Kotak angka di header, diketuk untuk menyaring daftar. */
-    private TextView stat(LinearLayout parent, String caption, int color, int mode) {
-        LinearLayout b = column(10);
-        b.setBackground(box(Color.WHITE));
-        TextView number = label("-", 24, color);
-        number.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView name = label(caption, 12, GREY);
-        b.addView(number);
-        b.addView(name);
-        b.setOnClickListener(v -> {
-            show = mode;
-            for (int i = 0; i < parent.getChildCount(); i++)
-                parent.getChildAt(i).setAlpha(parent.getChildAt(i) == v ? 1f : 0.65f);
-            filter();
-        });
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
-        p.setMargins(dp(3), 0, dp(3), 0);
-        parent.addView(b, p);
-        return number;
-    }
-
-    private EditText field(LinearLayout form, String hint, String value, int type) {
+    private EditText input(String hint, String value, int type) {
         EditText e = new EditText(this);
-        e.setHint(hint);
         e.setInputType(type);
+        e.setHint(hint);
         e.setText(value);
-        form.addView(e);
+        e.setTextSize(15);
+        e.setTypeface(regular);
+        e.setTextColor(TEXT);
+        e.setHintTextColor(MUTED);
+        e.setBackground(shape(CARD, LINE));
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
         return e;
     }
 
-    private void settings() {
-        LinearLayout form = column(16);
-        int text = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-        EditText host = field(form, "IP MikroTik", prefs.getString("host", ""), text);
-        EditText port = field(form, "Port API", prefs.getString("port", "8728"), InputType.TYPE_CLASS_NUMBER);
-        EditText user = field(form, "User", prefs.getString("user", "monitor"), text);
-        EditText pass = field(form, prefs.contains("pass") ? "Password (kosongkan jika tetap)" : "Password",
-                "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this)
-                .setTitle("Pengaturan MikroTik")
-                .setView(form)
-                .setPositiveButton("Simpan", (d, w) -> {
-                    try {
-                        SharedPreferences.Editor e = prefs.edit()
-                                .putString("host", host.getText().toString().trim())
-                                .putString("port", port.getText().toString().trim())
-                                .putString("user", user.getText().toString().trim());
-                        String p = pass.getText().toString();
-                        if (!p.isEmpty()) e.putString("pass", SecretStore.encrypt(p));
-                        e.apply();
-                        refresh();
-                    } catch (Exception ex) {
-                        status.setText("Gagal menyimpan: " + ex.getMessage());
-                    }
-                })
-                .setNegativeButton("Batal", null)
-                .show();
+    private EditText field(LinearLayout parent, String caption, String value, int type) {
+        parent.addView(label(caption, 12, MUTED, false), margins(0, 8));
+        EditText e = input("", value, type);
+        parent.addView(e);
+        return e;
     }
 
-    private void refresh() {
-        if (loading) return;
-        loading = true;
-        status.setText("Menghubungi MikroTik...");
-        worker.execute(() -> {
-            try (RouterOsApi api = new RouterOsApi()) {
-                api.connect(prefs.getString("host", ""), Integer.parseInt(prefs.getString("port", "8728")));
-                String stored = prefs.getString("pass", "");
-                api.login(prefs.getString("user", ""), stored.isEmpty() ? "" : SecretStore.decrypt(stored));
-                List<Customer> result = Customer.merge(
-                        api.print("/ppp/secret/print",
-                                "=.proplist=name,comment,disabled,last-caller-id,last-logged-out"),
-                        api.print("/ppp/active/print", "=.proplist=name,address,uptime,caller-id"));
-                runOnUiThread(() -> {
-                    loading = false;
-                    all.clear();
-                    all.addAll(result);
-                    int on = 0;
-                    for (Customer c : all) if (c.online) on++;
-                    onCount.setText(String.valueOf(on));
-                    offCount.setText(String.valueOf(all.size() - on));
-                    allCount.setText(String.valueOf(all.size()));
-                    status.setText("Diperbarui " + new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date()));
-                    filter();
-                });
-            } catch (Exception ex) {
-                runOnUiThread(() -> {
-                    loading = false;
-                    status.setText("Gagal: " + ex.getMessage());
-                });
-            }
-        });
+    private LinearLayout card(String name) {
+        LinearLayout c = column(12);
+        c.setBackground(shape(BG, LINE));
+        c.addView(label(name, 17, GOLD, true));
+        return c;
     }
 
-    private void filter() {
-        String q = search.getText().toString().toLowerCase(Locale.ROOT);
-        shown.clear();
-        for (Customer c : all)
-            if ((show == 0 || (show == 1) == c.online)
-                    && (c.name + " " + c.comment + " " + c.ip + " " + c.mac).toLowerCase(Locale.ROOT).contains(q))
-                shown.add(c);
-        adapter.notifyDataSetChanged();
+    private TextView button(String text) {
+        TextView t = label(text, 15, BG, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(shape(GOLD, GOLD));
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return t;
     }
 
-    @Override
-    protected void onDestroy() {
-        worker.shutdownNow();
-        super.onDestroy();
+    private void section(LinearLayout box, String name) {
+        TextView t = label(name, 14, GOLD, true);
+        t.setPadding(0, dp(16), 0, dp(2));
+        box.addView(t);
+    }
+
+    private TextView value(LinearLayout box, String name) {
+        LinearLayout line = row();
+        line.setPadding(0, dp(7), 0, dp(7));
+        line.addView(label(name, 14, MUTED, false), new LinearLayout.LayoutParams(dp(130), -2));
+        TextView v = label("–", 14, TEXT, false);
+        v.setGravity(Gravity.END);
+        v.setTextIsSelectable(true);
+        line.addView(v, new LinearLayout.LayoutParams(0, -2, 1));
+        box.addView(line);
+        View rule = new View(this);
+        rule.setBackgroundColor(0xFF222024);
+        box.addView(rule, new LinearLayout.LayoutParams(-1, 1));
+        detail.put(name, v);
+        return v;
+    }
+
+    private void set(String key, String value) {
+        TextView t = detail.get(key);
+        String next = value.isEmpty() ? "–" : value;
+        if (!next.contentEquals(t.getText())) t.setText(next);
+    }
+
+    private ListView list(BaseAdapter adapter) {
+        ListView l = new ListView(this);
+        l.setAdapter(adapter);
+        l.setDivider(new android.graphics.drawable.ColorDrawable(0xFF222024));
+        l.setDividerHeight(1);
+        return l;
+    }
+
+    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+
+    private void hideKeyboard() {
+        View f = getCurrentFocus();
+        if (f != null) ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(f.getWindowToken(), 0);
     }
 }

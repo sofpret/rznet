@@ -1,6 +1,7 @@
 # rznet - Monitor jaringan
 
-Aplikasi Android tanpa server. Tahap 1: status PPPoE online/offline dari MikroTik (RouterOS v6).
+Aplikasi Android tanpa server. Status PPPoE, trafik, log, dan detail pelanggan dari MikroTik (RouterOS v6), plus tes koneksi OLT.
+Font: Chakra Petch (lisensi OFL, lihat app/src/main/assets/OFL.txt).
 
 ## Siapkan MikroTik (ganti subnet dan password)
 
