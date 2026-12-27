@@ -4,7 +4,8 @@
     <application
         android:allowBackup="false"
         android:label="RZNet Monitor"
-        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        android:icon="@drawable/ic_app"
+        android:theme="@style/App">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
