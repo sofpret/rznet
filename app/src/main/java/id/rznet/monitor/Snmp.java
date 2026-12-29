@@ -58,6 +58,86 @@ final class Snmp {
         void skip() { next(); pos = start + len; }
     }
 
+    /** Satu hasil SNMP. */
+    static final class Value {
+        String oid; int type; byte[] data;
+        String text() { return new String(data, StandardCharsets.UTF_8).trim(); }
+    }
+
+    /** Membaca semua baris di bawah satu OID (GETNEXT berulang). */
+    static java.util.Map<String, Value> walk(String host, int port, String community, String base)
+            throws IOException {
+        java.util.Map<String, Value> rows = new java.util.LinkedHashMap<>();
+        try (DatagramSocket s = new DatagramSocket()) {
+            s.setSoTimeout(2000);
+            InetAddress addr = InetAddress.getByName(host);
+            DatagramPacket in = new DatagramPacket(new byte[8192], 8192);
+            String current = base;
+            for (int request = 1; request <= 5000; request++) {
+                byte[] varbind = tlv(0x30, oid(current), tlv(5));
+                byte[] pdu = tlv(0xA1, integer(request), integer(0), integer(0), tlv(0x30, varbind));
+                byte[] msg = tlv(0x30, integer(1), tlv(4, community.getBytes(StandardCharsets.UTF_8)), pdu);
+                Value v = null;
+                for (int attempt = 0; v == null; attempt++) {
+                    if (attempt == 3) throw new IOException("OLT berhenti menjawab");
+                    s.send(new DatagramPacket(msg, msg.length, addr, port));
+                    try {
+                        while (v == null) {
+                            in.setLength(8192);
+                            s.receive(in);
+                            v = decode(java.util.Arrays.copyOf(in.getData(), in.getLength()), request);
+                        }
+                    } catch (SocketTimeoutException ignored) { }
+                }
+                if (!v.oid.startsWith(base + ".") || v.type >= 0x80 || v.oid.equals(current)) return rows;
+                rows.put(v.oid.substring(base.length() + 1), v);
+                current = v.oid;
+            }
+        }
+        return rows;
+    }
+
+    /** null jika balasan itu milik permintaan lain (terlambat datang). */
+    private static Value decode(byte[] data, int request) throws IOException {
+        try {
+            Reader r = new Reader(data);
+            r.next();
+            r.skip();
+            r.skip();
+            r.next();                 // PDU
+            r.next();                 // request id
+            if (new java.math.BigInteger(java.util.Arrays.copyOfRange(data, r.start, r.start + r.len))
+                    .intValue() != request) return null;
+            r.pos = r.start + r.len;
+            r.next();                 // error status
+            if (data[r.start] != 0) throw new IOException("OLT menolak permintaan SNMP");
+            r.pos = r.start + r.len;
+            r.skip();
+            r.next();
+            r.next();
+            r.next();                 // OID
+            Value v = new Value();
+            v.oid = dotted(java.util.Arrays.copyOfRange(data, r.start, r.start + r.len));
+            r.pos = r.start + r.len;
+            r.next();                 // nilai
+            v.type = r.tag;
+            v.data = java.util.Arrays.copyOfRange(data, r.start, r.start + r.len);
+            return v;
+        } catch (IndexOutOfBoundsException | IllegalArgumentException e) {
+            throw new IOException("Balasan SNMP tidak valid");
+        }
+    }
+
+    private static String dotted(byte[] b) {
+        StringBuilder o = new StringBuilder().append((b[0] & 0xFF) / 40).append('.').append((b[0] & 0xFF) % 40);
+        long v = 0;
+        for (int i = 1; i < b.length; i++) {
+            v = (v << 7) | (b[i] & 0x7F);
+            if ((b[i] & 0x80) == 0) { o.append('.').append(v); v = 0; }
+        }
+        return o.toString();
+    }
+
     /** Mengambil nilai teks dari satu OID. */
     static String get(String host, String community, String name) throws IOException {
         byte[] varbind = tlv(0x30, oid(name), tlv(5));

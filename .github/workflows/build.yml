@@ -16,6 +16,6 @@ jobs:
         with: { gradle-version: "8.7" }
       - run: gradle --no-daemon :app:assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk rznet-monitor.apk
-      - run: gh release create "v0.2-${{ github.run_number }}" rznet-monitor.apk --title "RZNet Monitor build ${{ github.run_number }}" --notes "Tema hitam emas, menu samping, detail, log, koneksi OLT" --target "$GITHUB_SHA"
+      - run: gh release create "v0.3-${{ github.run_number }}" rznet-monitor.apk --title "RZNet Monitor build ${{ github.run_number }}" --notes "Redaman OLT Hioso" --target "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}

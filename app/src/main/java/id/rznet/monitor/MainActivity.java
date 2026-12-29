@@ -53,6 +53,10 @@ public class MainActivity extends Activity {
     private final TextView[] heads = new TextView[3];
     private final Map<String, TextView> detail = new HashMap<>();
 
+    private List<Onu> onus = new ArrayList<>();
+    private boolean oltBusy;
+    private long oltAt;
+
     // Hanya dipakai di thread worker.
     private RouterOsApi api;
     private List<Map<String, String>> secrets;
@@ -140,6 +144,7 @@ public class MainActivity extends Activity {
 
     private void poll() {
         handler.removeCallbacks(tick);
+        if (resumed) pollOlt();
         if (!resumed || busy || !prefs.contains("host")) return;
         busy = true;
         final boolean wantLog = page == 1;
@@ -183,6 +188,38 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    /** Redaman dibaca terpisah, paling sering tiap 60 detik. */
+    private void pollOlt() {
+        String ip = prefs.getString("olt", ""), com = prefs.getString("community", "public");
+        if (oltBusy || ip.isEmpty() || (oltAt != 0 && SystemClock.elapsedRealtime() - oltAt < 60000)) return;
+        oltBusy = true;
+        oltWorker.execute(() -> {
+            List<Onu> result = null;
+            try { result = Onu.fetch(ip, 161, com); }
+            catch (Exception ignored) { }  // data lama dipertahankan; sebabnya terlihat lewat "Simpan & tes"
+            final List<Onu> list = result;
+            runOnUiThread(() -> {
+                oltBusy = false;
+                oltAt = SystemClock.elapsedRealtime();
+                if (list != null) { onus = list; update(); }
+            });
+        });
+    }
+
+    private static int withSignal(List<Onu> list) {
+        int n = 0;
+        for (Onu o : list) if (o.rx != null) n++;
+        return n;
+    }
+
+    private int signalColor(Double rx) {
+        return rx == null ? MUTED : rx <= -27 ? RED : rx <= -24 ? ORANGE : GREEN;
+    }
+
+    private static String signal(Customer c) {
+        return c.onu == null || c.onu.rx == null ? "–" : String.format(Locale.ROOT, "%.1f", c.onu.rx);
     }
 
     private void schedule(long delay) {
@@ -232,6 +269,7 @@ public class MainActivity extends Activity {
     }
 
     private void update() {
+        Onu.match(customers.values(), onus);
         int online = 0;
         for (Customer c : customers.values()) if (c.online) online++;
         summary.setText(customers.isEmpty() ? "" : online + " on · " + (customers.size() - online) + " off");
@@ -279,7 +317,9 @@ public class MainActivity extends Activity {
                 TextView name = (TextView) line.getChildAt(0);
                 name.setText("● " + c.name);
                 name.setTextColor(c.online ? GREEN : c.disabled ? MUTED : RED);
-                ((TextView) line.getChildAt(1)).setText("–");     // redaman menyusul
+                TextView rx = (TextView) line.getChildAt(1);
+                rx.setText(signal(c));
+                rx.setTextColor(signalColor(c.onu == null ? null : c.onu.rx));
                 ((TextView) line.getChildAt(2)).setText(c.online ? Customer.speed(c.downRate) : "–");
                 return line;
             }
@@ -299,8 +339,14 @@ public class MainActivity extends Activity {
                 shown.add(c);
         Comparator<Customer> by = (a, b) -> a.name.compareToIgnoreCase(b.name);
         if (sort == 2) by = Comparator.<Customer>comparingDouble(c -> c.online ? c.downRate : -2).thenComparing(by);
-        // Kolom redaman belum ada datanya, urutkan menurut nama.
         shown.sort(direction > 0 ? by : by.reversed());
+        if (sort == 1) {
+            // Terjelek dulu (atau sebaliknya); yang tidak terbaca selalu di bawah.
+            Comparator<Double> order = direction > 0 ? Comparator.naturalOrder() : Comparator.reverseOrder();
+            shown.sort(Comparator.<Customer, Double>comparing(
+                    c -> c.onu == null ? null : c.onu.rx, Comparator.nullsLast(order))
+                    .thenComparing(c -> c.name, String.CASE_INSENSITIVE_ORDER));
+        }
         String[] names = {"Nama", "Redaman", "Trafik"};
         for (int i = 0; i < 3; i++)
             heads[i].setText(names[i] + (sort == i ? (direction > 0 ? " ▲" : " ▼") : ""));
@@ -335,7 +381,11 @@ public class MainActivity extends Activity {
         value(box, "Terakhir putus");
         value(box, "Catatan");
         section(box, "Optik");
-        value(box, "Redaman").setText("Menyusul");
+        value(box, "Redaman");
+        value(box, "Port ONU");
+        value(box, "Nama ONU");
+        value(box, "MAC ONU");
+        value(box, "Cocok lewat");
         TextView open = button("Buka router");
         open.setOnClickListener(v -> openRouter());
         box.addView(open, margins(0, 16));
@@ -362,6 +412,12 @@ public class MainActivity extends Activity {
         set("Uptime", c.uptime);
         set("Terakhir putus", c.lastOut);
         set("Catatan", c.comment);
+        set("Redaman", c.onu == null || c.onu.rx == null ? "" : signal(c) + " dBm");
+        detail.get("Redaman").setTextColor(signalColor(c.onu == null ? null : c.onu.rx));
+        set("Port ONU", c.onu == null ? "" : c.onu.port);
+        set("Nama ONU", c.onu == null ? "" : c.onu.name);
+        set("MAC ONU", c.onu == null ? "" : c.onu.mac);
+        set("Cocok lewat", c.onu == null ? "" : c.onu.matchedBy);
     }
 
     private void openRouter() {
@@ -448,15 +504,30 @@ public class MainActivity extends Activity {
             oltWorker.execute(() -> {
                 String message;
                 int color = GREEN;
+                List<Onu> found = null;
                 try {
                     message = "Tersambung: " + Snmp.get(ip, com, "1.3.6.1.2.1.1.1.0");   // sysDescr
+                    runOnUiThread(() -> result.setText("Membaca redaman..."));
+                    found = Onu.fetch(ip, 161, com);
                 } catch (Exception ex) {
                     message = "Gagal: " + ex.getMessage();
                     color = RED;
                 }
                 final String m = message;
                 final int col = color;
-                runOnUiThread(() -> { result.setText(m); result.setTextColor(col); });
+                final List<Onu> list = found;
+                runOnUiThread(() -> {
+                    String text = m;
+                    if (list != null) {
+                        onus = list;
+                        oltAt = SystemClock.elapsedRealtime();
+                        text += "\nONU terbaca: " + list.size() + "\nAda redaman: " + withSignal(list)
+                                + "\nCocok ke pelanggan: " + Onu.match(customers.values(), list);
+                        update();
+                    }
+                    result.setText(text);
+                    result.setTextColor(col);
+                });
             });
         });
         olt.addView(test, margins(0, 8));

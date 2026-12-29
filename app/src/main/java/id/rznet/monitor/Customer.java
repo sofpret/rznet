@@ -7,6 +7,7 @@ final class Customer {
     String name, comment = "", profile = "", service = "", ip = "", gateway = "",
             uptime = "", mac = "", lastOut = "";
     boolean online, disabled;
+    Onu onu;                               // null jika belum cocok
     long download = -1, upload = -1;       // total byte sesi ini
     double downRate = -1, upRate = -1;     // bit per detik
 
