@@ -54,8 +54,9 @@ public class MainActivity extends Activity {
     private final Map<String, TextView> detail = new HashMap<>();
 
     private List<Onu> onus = new ArrayList<>();
-    private boolean oltBusy;
-    private long oltAt;
+    private boolean oltBusy, oltFailed;
+    private long oltAt, oltSaved;          // oltSaved: jam data redaman terakhir
+    private TextView oltState;
 
     // Hanya dipakai di thread worker.
     private RouterOsApi api;
@@ -87,6 +88,9 @@ public class MainActivity extends Activity {
         View rule = new View(this);
         rule.setBackgroundColor(GOLD);
         main.addView(rule, new LinearLayout.LayoutParams(-1, dp(2)));
+        oltState = label("", 12, MUTED, false);
+        oltState.setPadding(dp(14), dp(5), dp(14), dp(2));
+        main.addView(oltState);
         body = new FrameLayout(this);
         main.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
@@ -105,6 +109,7 @@ public class MainActivity extends Activity {
             menu[i].setOnClickListener(v -> { drawer.close(); show(target); });
             side.addView(menu[i], new LinearLayout.LayoutParams(-1, -2));
         }
+        loadOnus();
         drawer = new Drawer(this, main, side);
         setContentView(drawer);
         show(prefs.contains("host") ? 0 : 2);
@@ -195,6 +200,7 @@ public class MainActivity extends Activity {
         String ip = prefs.getString("olt", ""), com = prefs.getString("community", "public");
         if (oltBusy || ip.isEmpty() || (oltAt != 0 && SystemClock.elapsedRealtime() - oltAt < 60000)) return;
         oltBusy = true;
+        showOltState();
         oltWorker.execute(() -> {
             List<Onu> result = null;
             try { result = Onu.fetch(ip, 161, com); }
@@ -203,9 +209,57 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 oltBusy = false;
                 oltAt = SystemClock.elapsedRealtime();
-                if (list != null) { onus = list; update(); }
+                oltFailed = list == null || list.isEmpty();
+                if (!oltFailed) { onus = list; saveOnus(ip); update(); }
+                showOltState();
             });
         });
+    }
+
+    private void showOltState() {
+        boolean configured = !prefs.getString("olt", "").isEmpty();
+        oltState.setVisibility(configured ? View.VISIBLE : View.GONE);
+        String time = oltSaved == 0 ? "" : new java.text.SimpleDateFormat(
+                android.text.format.DateUtils.isToday(oltSaved) ? "HH:mm" : "d/M HH:mm", Locale.ROOT)
+                .format(new Date(oltSaved));
+        String old = time.isEmpty() ? "" : " · data " + time;
+        if (oltBusy) oltState.setText("◌ Sedang membaca redaman..." + old);
+        else if (oltFailed) oltState.setText("Gagal membaca redaman" + old);
+        else oltState.setText(time.isEmpty() ? "Redaman belum dibaca" : "Redaman diperbarui " + time);
+        oltState.setTextColor(oltBusy ? GOLD : oltFailed ? ORANGE : MUTED);
+    }
+
+    /** Hasil terakhir disimpan supaya redaman langsung tampil saat aplikasi dibuka. */
+    private void saveOnus(String ip) {
+        oltSaved = System.currentTimeMillis();
+        try {
+            org.json.JSONArray list = new org.json.JSONArray();
+            for (Onu o : onus)
+                list.put(new org.json.JSONObject().put("port", o.port).put("name", o.name)
+                        .put("mac", o.mac).put("rx", o.rx));      // rx null tidak ikut ditulis
+            getSharedPreferences("onu", MODE_PRIVATE).edit().putString("ip", ip)
+                    .putLong("time", oltSaved).putString("list", list.toString()).apply();
+        } catch (org.json.JSONException ignored) { }
+    }
+
+    private void loadOnus() {
+        SharedPreferences cache = getSharedPreferences("onu", MODE_PRIVATE);
+        if (cache.getString("ip", "").equals(prefs.getString("olt", ""))) try {
+            org.json.JSONArray list = new org.json.JSONArray(cache.getString("list", "[]"));
+            for (int i = 0; i < list.length(); i++) {
+                org.json.JSONObject j = list.getJSONObject(i);
+                Onu o = new Onu();
+                o.port = j.optString("port");
+                o.name = j.optString("name");
+                o.mac = j.optString("mac");
+                if (j.has("rx")) o.rx = j.getDouble("rx");
+                onus.add(o);
+            }
+            oltSaved = cache.getLong("time", 0);
+        } catch (org.json.JSONException e) {
+            onus.clear();
+        }
+        showOltState();
     }
 
     private static int withSignal(List<Onu> list) {
@@ -501,6 +555,13 @@ public class MainActivity extends Activity {
             prefs.edit().putString("olt", ip).putString("community", com).apply();
             result.setTextColor(MUTED);
             result.setText("Menghubungi OLT...");
+            if (!ip.equals(getSharedPreferences("onu", MODE_PRIVATE).getString("ip", ""))) {
+                onus = new ArrayList<>();
+                oltSaved = 0;
+            }
+            oltBusy = true;
+            oltFailed = false;
+            showOltState();
             oltWorker.execute(() -> {
                 String message;
                 int color = GREEN;
@@ -518,13 +579,16 @@ public class MainActivity extends Activity {
                 final List<Onu> list = found;
                 runOnUiThread(() -> {
                     String report = m;
+                    oltBusy = false;
+                    oltFailed = list == null || list.isEmpty();
+                    oltAt = SystemClock.elapsedRealtime();
                     if (list != null) {
-                        onus = list;
-                        oltAt = SystemClock.elapsedRealtime();
+                        if (!list.isEmpty()) { onus = list; saveOnus(ip); }
                         report += "\nONU terbaca: " + list.size() + "\nAda redaman: " + withSignal(list)
                                 + "\nCocok ke pelanggan: " + Onu.match(customers.values(), list);
                         update();
                     }
+                    showOltState();
                     result.setText(report);
                     result.setTextColor(col);
                 });
