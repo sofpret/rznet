@@ -6,7 +6,7 @@ import java.util.*;
 /** ONU di OLT Hioso EPON beserta redamannya, dan pencocokannya ke pelanggan PPPoE. */
 final class Onu {
     private static final String ROOT = "1.3.6.1.4.1.25355.3.2.6.";
-    String port = "", name = "", mac = "", matchedBy = "";
+    String port = "", name = "", mac = "", matchedBy = "", status = "";   // status: kode dari OLT
     Double rx;                              // dBm, null jika tidak terbaca
     boolean unsure;                         // cocok dari MAC yang awalannya pendek
 
@@ -14,6 +14,7 @@ final class Onu {
         Map<String, Snmp.Value> names = Snmp.walk(host, udp, community, ROOT + "3.2.1.37");
         Map<String, Snmp.Value> macs = Snmp.walk(host, udp, community, ROOT + "3.2.1.11");
         Map<String, Snmp.Value> power = Snmp.walk(host, udp, community, ROOT + "14.2.1.8");
+        Map<String, Snmp.Value> state = Snmp.walk(host, udp, community, ROOT + "3.2.1.39");
         Set<String> keys = new LinkedHashSet<>(macs.keySet());
         keys.addAll(names.keySet());
         List<Onu> list = new ArrayList<>();
@@ -23,6 +24,9 @@ final class Onu {
             o.port = part.length >= 2 ? "PON " + part[part.length - 2] + " / ONU " + part[part.length - 1] : key;
             if (names.containsKey(key)) o.name = names.get(key).text();
             if (macs.containsKey(key)) o.mac = mac(macs.get(key).data);
+            Snmp.Value st = state.get(key);
+            if (st != null) o.status = st.type == 2
+                    ? new java.math.BigInteger(st.data).toString() : st.text();
             Snmp.Value p = power.get(key);
             if (p == null)                  // sebagian firmware menambah angka di belakang indeks
                 for (Map.Entry<String, Snmp.Value> e : power.entrySet())
@@ -31,6 +35,29 @@ final class Onu {
             list.add(o);
         }
         return list;
+    }
+
+    /** 1 = Up, 2 = Down; kode Power Down diisi sendiri di menu Koneksi. */
+    String state(String powerDownCode) {
+        if (status.isEmpty()) return "";
+        if (status.equals("1")) return "Up";
+        if (status.equals(powerDownCode)) return "Pwr Down";
+        return status.equals("2") ? "Down" : "Kode " + status;
+    }
+
+    /** Ringkasan jumlah tiap kode status per PON, untuk dibandingkan dengan web OLT. */
+    static String summary(List<Onu> list) {
+        Map<String, Map<String, Integer>> count = new TreeMap<>();
+        for (Onu o : list)
+            if (!o.status.isEmpty())
+                count.computeIfAbsent(o.port.split(" /")[0], k -> new TreeMap<>()).merge(o.status, 1, Integer::sum);
+        StringBuilder s = new StringBuilder();
+        for (Map.Entry<String, Map<String, Integer>> pon : count.entrySet()) {
+            s.append("\n").append(pon.getKey()).append(':');
+            for (Map.Entry<String, Integer> c : pon.getValue().entrySet())
+                s.append("  kode ").append(c.getKey()).append(" = ").append(c.getValue());
+        }
+        return s.length() == 0 ? "\nStatus ONU tidak terbaca" : s.toString();
     }
 
     /** MAC sebagai 12 digit heksa, baik dikirim 6 byte mentah maupun sebagai teks. */

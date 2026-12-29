@@ -278,7 +278,7 @@ public class MainActivity extends Activity {
             org.json.JSONArray list = new org.json.JSONArray();
             for (Onu o : onus)
                 list.put(new org.json.JSONObject().put("port", o.port).put("name", o.name)
-                        .put("mac", o.mac).put("rx", o.rx));      // rx null tidak ikut ditulis
+                        .put("mac", o.mac).put("status", o.status).put("rx", o.rx));      // rx null tidak ikut ditulis
             getSharedPreferences("onu", MODE_PRIVATE).edit().putString("ip", ip)
                     .putLong("time", oltSaved).putString("list", list.toString()).apply();
         } catch (org.json.JSONException ignored) { }
@@ -294,6 +294,7 @@ public class MainActivity extends Activity {
                 o.port = j.optString("port");
                 o.name = j.optString("name");
                 o.mac = j.optString("mac");
+                o.status = j.optString("status");
                 if (j.has("rx")) o.rx = j.getDouble("rx");
                 onus.add(o);
             }
@@ -312,6 +313,10 @@ public class MainActivity extends Activity {
 
     private int signalColor(Double rx) {
         return rx == null ? MUTED : rx <= -27 ? RED : rx <= -24 ? ORANGE : GREEN;
+    }
+
+    private String onuState(Customer c) {
+        return c.onu == null ? "" : c.onu.state(prefs.getString("pwrcode", ""));
     }
 
     private static String signal(Customer c) {
@@ -507,7 +512,11 @@ public class MainActivity extends Activity {
                 TextView rx = (TextView) line.getChildAt(1);
                 rx.setText(signal(c) + (c.onu != null && c.onu.unsure && c.onu.rx != null ? " ?" : ""));
                 rx.setTextColor(signalColor(c.onu == null ? null : c.onu.rx));
-                ((TextView) line.getChildAt(2)).setText(c.online ? Customer.speed(c.downRate) : "–");
+                TextView last = (TextView) line.getChildAt(2);
+                String state = onuState(c);
+                // Pelanggan offline menampilkan kondisi ONU-nya.
+                last.setText(c.online ? Customer.speed(c.downRate) : state.isEmpty() ? "–" : state);
+                last.setTextColor(c.online ? TEXT : state.equals("Pwr Down") ? ORANGE : RED);
                 return line;
             }
         };
@@ -569,6 +578,7 @@ public class MainActivity extends Activity {
         value(box, "Terakhir putus");
         value(box, "Catatan");
         section(box, "Optik");
+        value(box, "Status ONU");
         value(box, "Redaman");
         value(box, "Port ONU");
         value(box, "Nama ONU");
@@ -604,6 +614,7 @@ public class MainActivity extends Activity {
         set("Uptime", c.uptime);
         set("Terakhir putus", c.lastOut);
         set("Catatan", c.comment);
+        set("Status ONU", onuState(c));
         set("Redaman", c.onu == null || c.onu.rx == null ? "" : signal(c) + " dBm");
         detail.get("Redaman").setTextColor(signalColor(c.onu == null ? null : c.onu.rx));
         set("Port ONU", c.onu == null ? "" : c.onu.port);
@@ -843,11 +854,14 @@ public class MainActivity extends Activity {
         LinearLayout olt = card("OLT Hioso");
         EditText oltHost = field(olt, "IP OLT", prefs.getString("olt", ""), text);
         EditText community = field(olt, "Community SNMP", prefs.getString("community", "public"), text);
+        EditText pwr = field(olt, "Kode Power Down (lihat hasil tes)", prefs.getString("pwrcode", ""),
+                InputType.TYPE_CLASS_NUMBER);
         TextView test = button("Simpan & tes");
         TextView result = label("", 13, MUTED, false);
         test.setOnClickListener(v -> {
             String ip = oltHost.getText().toString().trim(), com = community.getText().toString().trim();
-            prefs.edit().putString("olt", ip).putString("community", com).apply();
+            prefs.edit().putString("olt", ip).putString("community", com)
+                    .putString("pwrcode", pwr.getText().toString().trim()).apply();
             result.setTextColor(MUTED);
             result.setText("Menghubungi OLT...");
             if (!ip.equals(getSharedPreferences("onu", MODE_PRIVATE).getString("ip", ""))) {
@@ -880,7 +894,7 @@ public class MainActivity extends Activity {
                     if (list != null) {
                         if (!list.isEmpty()) { onus = list; saveOnus(ip); }
                         report += "\nONU terbaca: " + list.size() + "\nAda redaman: " + withSignal(list)
-                                + "\nCocok ke pelanggan: " + Onu.match(customers.values(), list);
+                                + "\nCocok ke pelanggan: " + Onu.match(customers.values(), list) + Onu.summary(list);
                         update();
                     }
                     showOltState();
