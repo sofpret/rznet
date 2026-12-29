@@ -517,15 +517,15 @@ public class MainActivity extends Activity {
                 final int col = color;
                 final List<Onu> list = found;
                 runOnUiThread(() -> {
-                    String text = m;
+                    String report = m;
                     if (list != null) {
                         onus = list;
                         oltAt = SystemClock.elapsedRealtime();
-                        text += "\nONU terbaca: " + list.size() + "\nAda redaman: " + withSignal(list)
+                        report += "\nONU terbaca: " + list.size() + "\nAda redaman: " + withSignal(list)
                                 + "\nCocok ke pelanggan: " + Onu.match(customers.values(), list);
                         update();
                     }
-                    result.setText(text);
+                    result.setText(report);
                     result.setTextColor(col);
                 });
             });
