@@ -4,7 +4,7 @@ import java.util.*;
 
 /** Satu pelanggan PPPoE, gabungan data secret, active, interface, dan address. */
 final class Customer {
-    String name, comment = "", profile = "", service = "", ip = "", gateway = "",
+    String id = "", name, comment = "", profile = "", service = "", ip = "", gateway = "",
             uptime = "", mac = "", lastOut = "";
     boolean online, disabled;
     Onu onu;                               // null jika belum cocok
@@ -19,6 +19,7 @@ final class Customer {
         for (Map<String, String> s : secrets) {
             Customer c = new Customer();
             c.name = s.getOrDefault("name", "?");
+            c.id = s.getOrDefault(".id", "");
             c.comment = s.getOrDefault("comment", "");
             c.profile = s.getOrDefault("profile", "");
             c.service = s.getOrDefault("service", "");

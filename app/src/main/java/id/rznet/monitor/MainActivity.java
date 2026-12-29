@@ -1,6 +1,7 @@
 package id.rznet.monitor;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -26,10 +27,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final int BG = 0xFF0B0B0C, CARD = 0xFF151517, PANEL = 0xFF141310, LINE = 0xFF3A3120,
-            GOLD = 0xFFE8B931, TEXT = 0xFFF2EBD9, MUTED = 0xFFA89F88, GREEN = 0xFF6FD08C, RED = 0xFFFF5D5D,
-            ORANGE = 0xFFF2A33A;
-    private static final String[] PAGES = {"Pelanggan", "Log", "Koneksi"};
+    private static final int BG = 0xFFF3F6FB, CARD = 0xFFFFFFFF, LINE = 0xFFE3E8F2, ACCENT = 0xFF2F6BFF,
+            TEXT = 0xFF111C33, MUTED = 0xFF65718A, GREEN = 0xFF12936B, RED = 0xFFE5484D, ORANGE = 0xFFD97706;
+    private static final String[] PAGES = {"Pelanggan", "Bandwidth", "Log", "Koneksi"};
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ExecutorService oltWorker = Executors.newSingleThreadExecutor();
@@ -38,13 +38,20 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private Typeface regular, bold;
-    private Drawer drawer;
+    private GlassBar bar;
     private FrameLayout body;
-    private TextView title, summary, linkState;
+    private TextView title, linkState, clock, onCount, offCount;
+    private long clockBase = -1, clockAt;    // detik sejak tengah malam menurut MikroTik
+    private final List<String> interfaces = new ArrayList<>(), profiles = new ArrayList<>();
+    private final List<double[]> traffic = new ArrayList<>();
+    private String iface = "";
+    private Spinner spinner;
+    private ChartView chart;
+    private TextView inValue, outValue, toggle;
     private final TextView[] menu = new TextView[PAGES.length];
     private int page, sort, direction = 1;
     private boolean resumed, busy;
-    private String query = "", selected, error = "", updatedState = "Belum tersambung";
+    private String query = "", selected, error = "";
 
     private final List<Customer> shown = new ArrayList<>();
     private Map<String, Customer> customers = new HashMap<>();
@@ -68,51 +75,62 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("router", MODE_PRIVATE);
-        regular = Typeface.createFromAsset(getAssets(), "ChakraPetch-Regular.ttf");
-        bold = Typeface.createFromAsset(getAssets(), "ChakraPetch-SemiBold.ttf");
+        regular = Typeface.create("sans-serif", Typeface.NORMAL);
+        bold = Typeface.create("sans-serif-medium", Typeface.BOLD);
+        iface = prefs.getString("iface", "");
 
         LinearLayout main = column(0);
         main.setBackgroundColor(BG);
-        LinearLayout bar = row();
-        bar.setPadding(dp(4), dp(4), dp(14), dp(4));
-        TextView burger = label("☰", 24, GOLD, false);
-        burger.setPadding(dp(14), dp(8), dp(14), dp(8));
-        burger.setContentDescription("Buka menu");
-        burger.setOnClickListener(v -> { hideKeyboard(); drawer.open(); });
-        bar.addView(burger);
-        title = label("", 20, GOLD, true);
-        bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        summary = label("", 12, MUTED, false);
-        bar.addView(summary);
-        main.addView(bar);
-        View rule = new View(this);
-        rule.setBackgroundColor(GOLD);
-        main.addView(rule, new LinearLayout.LayoutParams(-1, dp(2)));
+        LinearLayout head = row();
+        head.setPadding(dp(18), dp(14), dp(18), dp(6));
+        LinearLayout left = column(0);
+        left.addView(label("RZNet", 12, MUTED, false));
+        title = label("", 24, TEXT, true);
+        left.addView(title);
+        head.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout right = column(0);
+        right.setGravity(Gravity.END);
+        clock = label("--:--:--", 20, TEXT, true);
+        clock.setFontFeatureSettings("tnum");
+        linkState = label("Belum tersambung", 11, MUTED, false);
+        linkState.setSingleLine();
+        linkState.setEllipsize(TextUtils.TruncateAt.END);
+        linkState.setMaxWidth(dp(190));
+        right.addView(clock);
+        right.addView(linkState);
+        head.addView(right);
+        main.addView(head);
         oltState = label("", 12, MUTED, false);
-        oltState.setPadding(dp(14), dp(5), dp(14), dp(2));
+        oltState.setPadding(dp(18), 0, dp(18), dp(4));
         main.addView(oltState);
         body = new FrameLayout(this);
         main.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout side = column(0);
-        side.setBackgroundColor(PANEL);
-        TextView brand = label("RZNET", 26, GOLD, true);
-        brand.setPadding(dp(20), dp(28), dp(20), dp(4));
-        side.addView(brand);
-        linkState = label(updatedState, 12, MUTED, false);
-        linkState.setPadding(dp(20), 0, dp(20), dp(20));
-        side.addView(linkState);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(main, new FrameLayout.LayoutParams(-1, -1));
+        bar = new GlassBar(this, main);
+        bar.setPadding(dp(6), dp(6), dp(6), dp(6));
         for (int i = 0; i < PAGES.length; i++) {
             final int target = i;
-            menu[i] = label(PAGES[i], 16, TEXT, true);
-            menu[i].setPadding(dp(20), dp(16), dp(20), dp(16));
-            menu[i].setOnClickListener(v -> { drawer.close(); show(target); });
-            side.addView(menu[i], new LinearLayout.LayoutParams(-1, -2));
+            menu[i] = label(PAGES[i], 12, MUTED, true);
+            menu[i].setGravity(Gravity.CENTER);
+            menu[i].setPadding(0, dp(12), 0, dp(12));
+            menu[i].setOnClickListener(v -> show(target));
+            bar.addView(menu[i], new LinearLayout.LayoutParams(0, -2, 1));
         }
+        bar.setElevation(dp(8));
+        bar.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            public void getOutline(View v, android.graphics.Outline o) {
+                o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(28));
+                o.setAlpha(0.35f);
+            }
+        });
+        FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        at.setMargins(dp(14), 0, dp(14), dp(12));
+        root.addView(bar, at);
         loadOnus();
-        drawer = new Drawer(this, main, side);
-        setContentView(drawer);
-        show(prefs.contains("host") ? 0 : 2);
+        setContentView(root);
+        show(prefs.contains("host") ? 0 : 3);
     }
 
     @Override
@@ -120,12 +138,14 @@ public class MainActivity extends Activity {
         super.onResume();
         resumed = true;
         poll();
+        tickClock();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(clockTick);
         worker.execute(this::disconnect);
         super.onPause();
     }
@@ -139,10 +159,29 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (drawer.isOpen()) drawer.close();
-        else if (selected != null) show(0);
-        else if (page != 0) show(0);
+        if (selected != null || page != 0) show(0);
         else super.onBackPressed();
+    }
+
+    private final Runnable clockTick = this::tickClock;
+
+    private void tickClock() {
+        handler.removeCallbacks(clockTick);
+        if (clockBase >= 0) {
+            long t = (clockBase + (SystemClock.elapsedRealtime() - clockAt) / 1000) % 86400;
+            clock.setText(String.format(Locale.ROOT, "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60));
+        }
+        if (resumed) handler.postDelayed(clockTick, 1000);
+    }
+
+    private void setClock(List<Map<String, String>> reply) {
+        if (reply.isEmpty()) return;
+        String[] p = reply.get(0).getOrDefault("time", "").split(":");
+        if (p.length != 3) return;
+        try {
+            clockBase = Integer.parseInt(p[0]) * 3600L + Integer.parseInt(p[1]) * 60 + Integer.parseInt(p[2]);
+            clockAt = SystemClock.elapsedRealtime();
+        } catch (NumberFormatException ignored) { }
     }
 
     // ---------- Pengambilan data ----------
@@ -152,14 +191,15 @@ public class MainActivity extends Activity {
         if (resumed) pollOlt();
         if (!resumed || busy || !prefs.contains("host")) return;
         busy = true;
-        final boolean wantLog = page == 1;
+        if (page == 1) { pollTraffic(); return; }
+        final boolean wantLog = page == 2;
         worker.execute(() -> {
             try {
                 if (api == null) connect();
                 long now = SystemClock.elapsedRealtime();
                 if (secrets == null || now - secretsAt > 30000) {
                     secrets = api.print("/ppp/secret/print",
-                            "=.proplist=name,comment,profile,service,disabled,last-caller-id,last-logged-out");
+                            "=.proplist=.id,name,comment,profile,service,disabled,last-caller-id,last-logged-out");
                     secretsAt = now;
                 }
                 Map<String, Customer> result = Customer.merge(secrets,
@@ -170,11 +210,13 @@ public class MainActivity extends Activity {
                 for (Customer c : result.values()) c.rate(previous.get(c.name), (at - previousAt) / 1000.0);
                 previous = result;
                 previousAt = at;
+                List<Map<String, String>> time = api.print("/system/clock/print");
                 List<Map<String, String>> log = wantLog
                         ? api.print("/log/print", "=.proplist=time,topics,message") : null;
                 runOnUiThread(() -> {
                     busy = false;
                     error = "";
+                    setClock(time);
                     customers = result;
                     if (log != null) {
                         logs.clear();
@@ -226,7 +268,7 @@ public class MainActivity extends Activity {
         if (oltBusy) oltState.setText("◌ Sedang membaca redaman..." + old);
         else if (oltFailed) oltState.setText("Gagal membaca redaman" + old);
         else oltState.setText(time.isEmpty() ? "Redaman belum dibaca" : "Redaman diperbarui " + time);
-        oltState.setTextColor(oltBusy ? GOLD : oltFailed ? ORANGE : MUTED);
+        oltState.setTextColor(oltBusy ? ACCENT : oltFailed ? ORANGE : MUTED);
     }
 
     /** Hasil terakhir disimpan supaya redaman langsung tampil saat aplikasi dibuka. */
@@ -276,6 +318,66 @@ public class MainActivity extends Activity {
         return c.onu == null || c.onu.rx == null ? "–" : String.format(Locale.ROOT, "%.1f", c.onu.rx);
     }
 
+    /** Halaman Bandwidth: baca satu interface saja supaya ringan. */
+    private void pollTraffic() {
+        final String wanted = iface;
+        final boolean needList = interfaces.isEmpty();
+        worker.execute(() -> {
+            try {
+                if (api == null) connect();
+                List<String> names = new ArrayList<>();
+                if (needList)
+                    for (Map<String, String> i : api.print("/interface/print", "=.proplist=name,type"))
+                        if (!i.getOrDefault("name", "<").startsWith("<")) names.add(i.get("name"));
+                String target = !wanted.isEmpty() ? wanted : names.isEmpty() ? "" : names.get(0);
+                List<Map<String, String>> speed = target.isEmpty() ? new ArrayList<>()
+                        : api.print("/interface/monitor-traffic", "=interface=" + target, "=once=");
+                List<Map<String, String>> time = api.print("/system/clock/print");
+                runOnUiThread(() -> {
+                    busy = false;
+                    error = "";
+                    setClock(time);
+                    if (needList) {
+                        interfaces.addAll(names);
+                        if (!interfaces.contains(iface)) iface = target;
+                        fillSpinner();
+                    }
+                    if (!speed.isEmpty() && target.equals(iface)) addPoint(speed.get(0));
+                    update();
+                    schedule(2000);
+                });
+            } catch (Exception ex) {
+                disconnect();
+                runOnUiThread(() -> {
+                    busy = false;
+                    error = "Gagal: " + ex.getMessage();
+                    // Interface tersimpan mungkin sudah tidak ada.
+                    iface = "";
+                    interfaces.clear();
+                    traffic.clear();
+                    update();
+                    schedule(5000);
+                });
+            }
+        });
+    }
+
+    private void addPoint(Map<String, String> speed) {
+        try {
+            traffic.add(new double[]{Double.parseDouble(speed.get("rx-bits-per-second")),
+                    Double.parseDouble(speed.get("tx-bits-per-second"))});
+        } catch (NumberFormatException | NullPointerException e) {
+            return;
+        }
+        while (traffic.size() > ChartView.POINTS) traffic.remove(0);
+        if (chart == null) return;
+        double[] last = traffic.get(traffic.size() - 1);
+        inValue.setText(Customer.speed(last[0]) + "bps");
+        outValue.setText(Customer.speed(last[1]) + "bps");
+        chart.invalidate();
+        bar.invalidate();
+    }
+
     private void schedule(long delay) {
         handler.removeCallbacks(tick);
         if (resumed) handler.postDelayed(tick, delay);
@@ -312,32 +414,62 @@ public class MainActivity extends Activity {
         hideKeyboard();
         body.removeAllViews();
         detail.clear();
+        customerAdapter = null;
+        logAdapter = null;
+        chart = null;
+        spinner = null;
+        onCount = offCount = null;
         title.setText(PAGES[page]);
         for (int i = 0; i < menu.length; i++) {
-            menu[i].setBackgroundColor(i == page ? GOLD : PANEL);
-            menu[i].setTextColor(i == page ? BG : TEXT);
+            menu[i].setBackground(i == page ? shape(ACCENT, ACCENT, 22) : null);
+            menu[i].setTextColor(i == page ? CARD : MUTED);
         }
-        if (page == 0) customerPage(); else if (page == 1) logPage(); else connectionPage();
+        if (page == 0) customerPage();
+        else if (page == 1) bandwidthPage();
+        else if (page == 2) logPage();
+        else connectionPage();
         update();
-        if (page == 1) poll();
+        bar.invalidate();
+        if (page != 3) poll();
     }
 
     private void update() {
         Onu.match(customers.values(), onus);
         int online = 0;
         for (Customer c : customers.values()) if (c.online) online++;
-        summary.setText(customers.isEmpty() ? "" : online + " on · " + (customers.size() - online) + " off");
-        boolean ok = error.isEmpty() && !customers.isEmpty();
-        updatedState = !error.isEmpty() ? error : ok ? "● MikroTik tersambung" : "Belum tersambung";
-        linkState.setText(updatedState);
+        if (onCount != null) {
+            onCount.setText(customers.isEmpty() ? "–" : String.valueOf(online));
+            offCount.setText(customers.isEmpty() ? "–" : String.valueOf(customers.size() - online));
+        }
+        boolean ok = error.isEmpty() && clockBase >= 0;
+        linkState.setText(!error.isEmpty() ? error : ok ? "● jam MikroTik" : "Belum tersambung");
         linkState.setTextColor(ok ? GREEN : error.isEmpty() ? MUTED : RED);
         if (selected != null) updateDetail();
         else if (page == 0) filter();
-        else if (page == 1 && logAdapter != null) logAdapter.notifyDataSetChanged();
+        else if (logAdapter != null) logAdapter.notifyDataSetChanged();
+        bar.invalidate();
+    }
+
+    private TextView counter(LinearLayout card, String name, int color) {
+        LinearLayout box = column(0);
+        box.addView(label(name, 12, MUTED, false));
+        TextView number = label("–", 26, color, true);
+        box.addView(number);
+        card.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
+        return number;
     }
 
     private void customerPage() {
         LinearLayout box = column(0);
+        LinearLayout summary = row();
+        summary.setBackground(shape(CARD, LINE, 18));
+        summary.setPadding(dp(16), dp(10), dp(12), dp(10));
+        onCount = counter(summary, "Online", GREEN);
+        offCount = counter(summary, "Offline", RED);
+        TextView add = button("+ User");
+        add.setOnClickListener(v -> addUserPage());
+        summary.addView(add);
+        box.addView(summary, margins(12, 2));
         EditText search = input("Cari pelanggan", query, InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         search.addTextChangedListener(new TextWatcher() {
@@ -347,10 +479,10 @@ public class MainActivity extends Activity {
         });
         box.addView(search, margins(8, 8));
         LinearLayout head = row();
-        head.setBackgroundColor(0xFF1C1A14);
+        head.setPadding(dp(12), 0, dp(12), 0);
         for (int i = 0; i < 3; i++) {
             final int column = i;
-            heads[i] = cell("", GOLD, i > 0, true);
+            heads[i] = cell("", MUTED, i > 0, true);
             heads[i].setOnClickListener(v -> {
                 direction = sort == column ? -direction : 1;
                 sort = column;
@@ -365,20 +497,22 @@ public class MainActivity extends Activity {
                 LinearLayout line = (LinearLayout) reuse;
                 if (line == null) {
                     line = row();
+                    line.setPadding(dp(12), 0, dp(12), 0);
                     for (int k = 0; k < 3; k++) line.addView(cell("", TEXT, k > 0, false), width(k));
                 }
                 Customer c = shown.get(i);
                 TextView name = (TextView) line.getChildAt(0);
-                name.setText("● " + c.name);
+                name.setText("● " + c.name + (c.disabled ? " (nonaktif)" : ""));
                 name.setTextColor(c.online ? GREEN : c.disabled ? MUTED : RED);
                 TextView rx = (TextView) line.getChildAt(1);
-                rx.setText(signal(c));
+                rx.setText(signal(c) + (c.onu != null && c.onu.unsure && c.onu.rx != null ? " ?" : ""));
                 rx.setTextColor(signalColor(c.onu == null ? null : c.onu.rx));
                 ((TextView) line.getChildAt(2)).setText(c.online ? Customer.speed(c.downRate) : "–");
                 return line;
             }
         };
         ListView list = list(customerAdapter);
+        padForBar(list);
         list.setOnItemClickListener((p, v, i, id) -> detailPage(shown.get(i).name));
         box.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         body.addView(box);
@@ -418,7 +552,7 @@ public class MainActivity extends Activity {
         back.setPadding(0, 0, 0, dp(10));
         back.setOnClickListener(v -> show(0));
         box.addView(back);
-        box.addView(label(name, 22, GOLD, true));
+        box.addView(label(name, 22, ACCENT, true));
         value(box, "Status");
         section(box, "Trafik");
         value(box, "Download");
@@ -443,9 +577,13 @@ public class MainActivity extends Activity {
         TextView open = button("Buka router");
         open.setOnClickListener(v -> openRouter());
         box.addView(open, margins(0, 16));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(box);
-        body.addView(scroll);
+        toggle = label("", 15, RED, true);
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setBackground(shape(CARD, LINE, 14));
+        toggle.setPadding(dp(14), dp(12), dp(14), dp(12));
+        toggle.setOnClickListener(v -> confirmToggle());
+        box.addView(toggle, margins(0, 10));
+        scroll(box);
         updateDetail();
     }
 
@@ -471,7 +609,160 @@ public class MainActivity extends Activity {
         set("Port ONU", c.onu == null ? "" : c.onu.port);
         set("Nama ONU", c.onu == null ? "" : c.onu.name);
         set("MAC ONU", c.onu == null ? "" : c.onu.mac);
-        set("Cocok lewat", c.onu == null ? "" : c.onu.matchedBy);
+        set("Cocok lewat", c.onu == null ? "" : c.onu.matchedBy + (c.onu.unsure ? " – cek lagi" : ""));
+        toggle.setText(c.disabled ? "Aktifkan user" : "Nonaktifkan user");
+        toggle.setTextColor(c.disabled ? GREEN : RED);
+        toggle.setVisibility(c.id.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private interface Job { void run(RouterOsApi api) throws Exception; }
+
+    /** Menjalankan perintah yang mengubah MikroTik, lalu memuat ulang data. */
+    private void change(Job job, String done, Runnable after) {
+        toast("Memproses...");
+        worker.execute(() -> {
+            try {
+                if (api == null) connect();
+                job.run(api);
+                secrets = null;
+                runOnUiThread(() -> {
+                    toast(done);
+                    if (after != null) after.run();
+                    handler.post(tick);
+                });
+            } catch (Exception ex) {
+                String m = String.valueOf(ex.getMessage());
+                if (m.contains("permission")) m = "User MikroTik belum punya izin write";
+                final String message = m;
+                disconnect();
+                runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Gagal")
+                        .setMessage(message).setPositiveButton("OK", null).show());
+            }
+        });
+    }
+
+    private void confirmToggle() {
+        Customer c = customers.get(selected);
+        if (c == null) return;
+        final boolean enable = c.disabled;
+        final String id = c.id, name = c.name;
+        new AlertDialog.Builder(this)
+                .setTitle((enable ? "Aktifkan " : "Nonaktifkan ") + name + "?")
+                .setMessage(enable ? "Pelanggan bisa tersambung lagi."
+                        : "Internet pelanggan ini akan langsung terputus.")
+                .setPositiveButton(enable ? "Aktifkan" : "Nonaktifkan", (d, w) -> change(api -> {
+                    api.print("/ppp/secret/set", "=.id=" + id, "=disabled=" + (enable ? "no" : "yes"));
+                    if (!enable)
+                        for (Map<String, String> a : api.print("/ppp/active/print", "=.proplist=.id", "?name=" + name))
+                            api.print("/ppp/active/remove", "=.id=" + a.get(".id"));
+                }, enable ? "User diaktifkan" : "User dinonaktifkan", null))
+                .setNegativeButton("Batal", null)
+                .show();
+    }
+
+    private void addUserPage() {
+        selected = null;
+        body.removeAllViews();
+        customerAdapter = null;
+        onCount = offCount = null;
+        title.setText("User baru");
+        int text = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        LinearLayout box = column(16);
+        EditText name = field(box, "Nama (username PPPoE)", "", text);
+        EditText pass = field(box, "Password", "", text);
+        box.addView(label("Profile", 12, MUTED, false), margins(0, 8));
+        Spinner profile = new Spinner(this);
+        profile.setBackground(shape(CARD, LINE, 14));
+        box.addView(profile, new LinearLayout.LayoutParams(-1, dp(48)));
+        EditText note = field(box, "Catatan (alamat / no. HP)", "", text);
+        TextView save = button("Simpan");
+        save.setOnClickListener(v -> {
+            String n = name.getText().toString().trim(), p = pass.getText().toString();
+            if (n.isEmpty() || p.isEmpty()) { toast("Nama dan password wajib diisi"); return; }
+            if (customers.containsKey(n)) { toast("Nama sudah dipakai"); return; }
+            if (profile.getSelectedItem() == null) { toast("Daftar profile belum terbaca"); return; }
+            String pr = profile.getSelectedItem().toString(), c = note.getText().toString().trim();
+            hideKeyboard();
+            save.setEnabled(false);
+            change(api -> api.print("/ppp/secret/add", "=name=" + n, "=password=" + p, "=profile=" + pr,
+                    "=service=pppoe", "=comment=" + c), "User " + n + " ditambahkan", () -> show(0));
+            handler.postDelayed(() -> save.setEnabled(true), 5000);
+        });
+        box.addView(save, margins(0, 16));
+        TextView cancel = label("Batal", 14, MUTED, true);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(0, dp(14), 0, dp(14));
+        cancel.setOnClickListener(v -> { hideKeyboard(); show(0); });
+        box.addView(cancel);
+        scroll(box);
+        selected = null;
+        page = 3;                          // supaya pembaruan data tidak menimpa isian
+        worker.execute(() -> {
+            try {
+                if (api == null) connect();
+                List<String> names = new ArrayList<>();
+                for (Map<String, String> m : api.print("/ppp/profile/print", "=.proplist=name"))
+                    names.add(m.get("name"));
+                runOnUiThread(() -> {
+                    profiles.clear();
+                    profiles.addAll(names);
+                    profile.setAdapter(new ArrayAdapter<>(this,
+                            android.R.layout.simple_spinner_dropdown_item, profiles));
+                });
+            } catch (Exception ex) {
+                disconnect();
+                runOnUiThread(() -> toast("Gagal membaca profile: " + ex.getMessage()));
+            }
+        });
+    }
+
+    private void bandwidthPage() {
+        LinearLayout box = column(14);
+        box.addView(label("Interface", 12, MUTED, false));
+        spinner = new Spinner(this);
+        spinner.setBackground(shape(CARD, LINE, 14));
+        box.addView(spinner, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout values = row();
+        inValue = speedCard(values, "↓ Masuk", ChartView.IN);
+        values.addView(new View(this), new LinearLayout.LayoutParams(dp(10), 1));
+        outValue = speedCard(values, "↑ Keluar", ChartView.OUT);
+        box.addView(values, margins(0, 10));
+        chart = new ChartView(this, traffic);
+        LinearLayout card = column(12);
+        card.setBackground(shape(CARD, LINE, 18));
+        card.addView(chart, new LinearLayout.LayoutParams(-1, dp(220)));
+        card.addView(label("Sekitar 2 menit terakhir", 12, MUTED, false));
+        box.addView(card, margins(0, 10));
+        scroll(box);
+        traffic.clear();
+        fillSpinner();
+    }
+
+    private TextView speedCard(LinearLayout parent, String name, int color) {
+        LinearLayout card = column(12);
+        card.setBackground(shape(CARD, LINE, 18));
+        card.addView(label(name, 12, color, true));
+        TextView number = label("–", 22, TEXT, true);
+        card.addView(number);
+        parent.addView(card, new LinearLayout.LayoutParams(0, -2, 1));
+        return number;
+    }
+
+    private void fillSpinner() {
+        if (spinner == null || interfaces.isEmpty()) return;
+        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, interfaces));
+        spinner.setSelection(Math.max(0, interfaces.indexOf(iface)));
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onItemSelected(AdapterView<?> p, View v, int i, long id) {
+                String next = interfaces.get(i);
+                if (next.equals(iface)) return;
+                iface = next;
+                prefs.edit().putString("iface", iface).apply();
+                traffic.clear();
+                if (chart != null) chart.invalidate();
+            }
+            public void onNothingSelected(AdapterView<?> p) { }
+        });
     }
 
     private void openRouter() {
@@ -505,7 +796,9 @@ public class MainActivity extends Activity {
                 return t;
             }
         };
-        body.addView(list(logAdapter));
+        ListView list = list(logAdapter);
+        padForBar(list);
+        body.addView(list);
     }
 
     private void connectionPage() {
@@ -532,6 +825,8 @@ public class MainActivity extends Activity {
                 if (!p.isEmpty()) e.putString("pass", SecretStore.encrypt(p));
                 e.apply();
                 worker.execute(() -> { disconnect(); previous = new HashMap<>(); });
+                interfaces.clear();
+                clockBase = -1;
                 customers = new HashMap<>();
                 logs.clear();
                 error = "";
@@ -598,9 +893,7 @@ public class MainActivity extends Activity {
         olt.addView(result);
         box.addView(olt, margins(0, 10));
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(box);
-        body.addView(scroll);
+        scroll(box);
     }
 
     // ---------- Komponen tampilan ----------
@@ -654,6 +947,26 @@ public class MainActivity extends Activity {
         return p;
     }
 
+    private void padForBar(ViewGroup v) {
+        v.setClipToPadding(false);
+        v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), dp(92));
+    }
+
+    private void scroll(View content) {
+        ScrollView s = new ScrollView(this);
+        s.addView(content);
+        padForBar(s);
+        body.addView(s);
+    }
+
+    private GradientDrawable shape(int color, int stroke, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        g.setStroke(dp(1), stroke);
+        return g;
+    }
+
     private GradientDrawable shape(int color, int stroke) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
@@ -671,7 +984,7 @@ public class MainActivity extends Activity {
         e.setTypeface(regular);
         e.setTextColor(TEXT);
         e.setHintTextColor(MUTED);
-        e.setBackground(shape(CARD, LINE));
+        e.setBackground(shape(CARD, LINE, 14));
         e.setPadding(dp(12), dp(10), dp(12), dp(10));
         return e;
     }
@@ -684,22 +997,22 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout card(String name) {
-        LinearLayout c = column(12);
-        c.setBackground(shape(BG, LINE));
-        c.addView(label(name, 17, GOLD, true));
+        LinearLayout c = column(14);
+        c.setBackground(shape(CARD, LINE, 18));
+        c.addView(label(name, 17, ACCENT, true));
         return c;
     }
 
     private TextView button(String text) {
-        TextView t = label(text, 15, BG, true);
+        TextView t = label(text, 15, CARD, true);
         t.setGravity(Gravity.CENTER);
-        t.setBackground(shape(GOLD, GOLD));
+        t.setBackground(shape(ACCENT, ACCENT, 14));
         t.setPadding(dp(14), dp(12), dp(14), dp(12));
         return t;
     }
 
     private void section(LinearLayout box, String name) {
-        TextView t = label(name, 14, GOLD, true);
+        TextView t = label(name, 14, ACCENT, true);
         t.setPadding(0, dp(16), 0, dp(2));
         box.addView(t);
     }
@@ -714,7 +1027,7 @@ public class MainActivity extends Activity {
         line.addView(v, new LinearLayout.LayoutParams(0, -2, 1));
         box.addView(line);
         View rule = new View(this);
-        rule.setBackgroundColor(0xFF222024);
+        rule.setBackgroundColor(LINE);
         box.addView(rule, new LinearLayout.LayoutParams(-1, 1));
         detail.put(name, v);
         return v;
@@ -729,7 +1042,7 @@ public class MainActivity extends Activity {
     private ListView list(BaseAdapter adapter) {
         ListView l = new ListView(this);
         l.setAdapter(adapter);
-        l.setDivider(new android.graphics.drawable.ColorDrawable(0xFF222024));
+        l.setDivider(new android.graphics.drawable.ColorDrawable(LINE));
         l.setDividerHeight(1);
         return l;
     }

@@ -8,6 +8,7 @@ final class Onu {
     private static final String ROOT = "1.3.6.1.4.1.25355.3.2.6.";
     String port = "", name = "", mac = "", matchedBy = "";
     Double rx;                              // dBm, null jika tidak terbaca
+    boolean unsure;                         // cocok dari MAC yang awalannya pendek
 
     static List<Onu> fetch(String host, int udp, String community) throws IOException {
         Map<String, Snmp.Value> names = Snmp.walk(host, udp, community, ROOT + "3.2.1.37");
@@ -58,18 +59,20 @@ final class Onu {
 
     /**
      * Urutan: nama ONU sama dengan user PPPoE, lalu MAC sama persis, lalu MAC yang awalannya
-     * sama (minimal 10 dari 12 digit) dan hanya ada satu kandidat.
+     * dikurangi dari belakang (sampai 6 digit) dan
+     * hanya ada satu kandidat. Di bawah 10 digit ditandai kurang yakin.
      */
     static int match(Collection<Customer> customers, List<Onu> onus) {
         Set<Onu> used = new HashSet<>();
         for (Customer c : customers) c.onu = null;
+        for (Onu o : onus) { o.unsure = false; o.matchedBy = ""; }
         Map<String, Onu> byName = new HashMap<>();
         for (Onu o : onus) if (!o.name.isEmpty()) byName.put(o.name.toLowerCase(Locale.ROOT), o);
         for (Customer c : customers) {
             Onu o = byName.get(c.name.toLowerCase(Locale.ROOT));
             if (o != null && used.add(o)) { c.onu = o; o.matchedBy = "nama"; }
         }
-        for (int length = 12; length >= 10; length--) {
+        for (int length = 12; length >= 6; length--) {
             Map<String, List<Onu>> free = new HashMap<>();
             for (Onu o : onus)
                 if (!used.contains(o) && !o.mac.isEmpty())
@@ -86,6 +89,7 @@ final class Onu {
                 Onu o = candidates.get(0);
                 used.add(o);
                 e.getValue().get(0).onu = o;
+                o.unsure = length < 10;
                 o.matchedBy = length == 12 ? "MAC sama persis" : "MAC mirip (" + length + " digit)";
             }
         }
