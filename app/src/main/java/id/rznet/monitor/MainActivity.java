@@ -69,6 +69,9 @@ public class MainActivity extends Activity {
     private TextView pingButton;                   // tombol di halaman detail
     private String pingAvg = "", pingLoss = "";    // hasil ping terakhir pelanggan yang dibuka
     private TextView oltCount;                     // hitungan ONU yatim di halaman pelanggan
+    private LinearLayout topBox;                   // daftar top trafik di halaman Bandwidth
+    private Map<String, long[]> rateBytes;         // worker: byte interface untuk laju pelanggan
+    private long rateAt;
 
     // Hanya dipakai di thread worker.
     private RouterOsApi api;
@@ -343,21 +346,43 @@ public class MainActivity extends Activity {
         history.recordSignals(signals);
     }
 
-    /** Halaman Bandwidth: baca satu interface saja supaya ringan. */
+    /** Halaman Bandwidth: baca satu interface, plus laju tiap pelanggan dari penghitung byte. */
     private void pollTraffic() {
         final String wanted = iface;
         final boolean needList = interfaces.isEmpty();
         worker.execute(() -> {
             try {
                 if (api == null) connect();
+                List<Map<String, String>> rows = api.print("/interface/print",
+                        "=.proplist=name,type,tx-byte,rx-byte");
                 List<String> names = new ArrayList<>();
                 if (needList)
-                    for (Map<String, String> i : api.print("/interface/print", "=.proplist=name,type"))
+                    for (Map<String, String> i : rows)
                         if (!i.getOrDefault("name", "<").startsWith("<")) names.add(i.get("name"));
+                Map<String, long[]> bytes = new HashMap<>();
+                for (Map<String, String> i : rows) {
+                    String u = Customer.user(i.get("name"));
+                    if (!u.isEmpty()) bytes.put(u, new long[]{
+                            Customer.number(i.get("tx-byte")), Customer.number(i.get("rx-byte"))});
+                }
                 String target = !wanted.isEmpty() ? wanted : names.isEmpty() ? "" : names.get(0);
                 List<Map<String, String>> speed = target.isEmpty() ? new ArrayList<>()
                         : api.print("/interface/monitor-traffic", "=interface=" + target, "=once=");
                 List<Map<String, String>> time = api.print("/system/clock/print");
+                long at = SystemClock.elapsedRealtime();
+                if (rateBytes != null && at - rateAt > 500) {
+                    double seconds = (at - rateAt) / 1000.0;
+                    for (Customer c : customers.values()) {
+                        long[] was = rateBytes.get(c.name), now = bytes.get(c.name);
+                        if (was == null || now == null || was[0] < 0 || was[1] < 0
+                                || now[0] < 0 || now[1] < 0 || now[0] < was[0] || now[1] < was[1])
+                            continue;
+                        c.downRate = (now[0] - was[0]) * 8 / seconds;   // tx router = download pelanggan
+                        c.upRate = (now[1] - was[1]) * 8 / seconds;
+                    }
+                }
+                rateBytes = bytes;
+                rateAt = at;
                 runOnUiThread(() -> {
                     busy = false;
                     error = "";
@@ -444,6 +469,7 @@ public class MainActivity extends Activity {
         chart = null;
         spinner = null;
         pingButton = null;
+        topBox = null;
         onCount = offCount = oltCount = null;
         title.setText(PAGES[page]);
         for (int i = 0; i < menu.length; i++) {
@@ -477,6 +503,7 @@ public class MainActivity extends Activity {
         linkState.setTextColor(ok ? GREEN : error.isEmpty() ? MUTED : RED);
         if (selected != null) updateDetail();
         else if (page == 0) filter();
+        else if (page == 1) fillTop();
         else if (logAdapter != null) logAdapter.notifyDataSetChanged();
         bar.invalidate();
     }
@@ -897,6 +924,12 @@ public class MainActivity extends Activity {
         card.addView(chart, new LinearLayout.LayoutParams(-1, dp(220)));
         card.addView(label("Sekitar 2 menit terakhir", 12, MUTED, false));
         box.addView(card, margins(0, 10));
+        LinearLayout top = column(12);
+        top.setBackground(shape(CARD, LINE, 18));
+        top.addView(label("Top trafik pelanggan", 15, TEXT, true));
+        topBox = column(0);
+        top.addView(topBox);
+        box.addView(top, margins(0, 10));
         scroll(box);
         traffic.clear();
         fillSpinner();
@@ -927,6 +960,38 @@ public class MainActivity extends Activity {
             }
             public void onNothingSelected(AdapterView<?> p) { }
         });
+    }
+
+    /** Daftar pelanggan dengan laju trafik terbesar, untuk halaman Bandwidth. */
+    private void fillTop() {
+        if (topBox == null) return;
+        topBox.removeAllViews();
+        List<Customer> list = new ArrayList<>(customers.values());
+        list.sort((a, b) -> Double.compare(b.downRate + b.upRate, a.downRate + a.upRate));
+        int n = 0;
+        for (final Customer c : list) {
+            if (!c.online || c.downRate < 0) continue;
+            if (n == 8) break;
+            if (n++ > 0) {
+                View rule = new View(this);
+                rule.setBackgroundColor(LINE);
+                topBox.addView(rule, new LinearLayout.LayoutParams(-1, 1));
+            }
+            LinearLayout line = row();
+            line.setPadding(0, dp(8), 0, dp(8));
+            TextView name = label(c.name, 14, TEXT, true);
+            name.setSingleLine();
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            line.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView rate = label("↓ " + Customer.speed(c.downRate) + "  ↑ " + Customer.speed(c.upRate),
+                    13, ACCENT, false);
+            rate.setGravity(Gravity.END);
+            line.addView(rate, new LinearLayout.LayoutParams(-2, -2));
+            line.setOnClickListener(v -> detailPage(c.name));
+            topBox.addView(line);
+        }
+        if (n == 0) topBox.addView(label(customers.isEmpty() ? "Belum tersambung"
+                : "Belum ada pelanggan online", 13, MUTED, false));
     }
 
     private void openRouter() {
