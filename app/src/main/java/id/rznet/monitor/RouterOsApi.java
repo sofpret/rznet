@@ -43,6 +43,12 @@ public class RouterOsApi implements Closeable {
         return run(new HashMap<>(), words);
     }
 
+    /** Ping dari router; tiap balasan jadi satu baris, totalnya ada di map done. */
+    public List<Map<String, String>> ping(String address, int count, Map<String, String> done)
+            throws IOException {
+        return run(done, "/ping", "=address=" + address, "=count=" + count);
+    }
+
     private List<Map<String, String>> run(Map<String, String> done, String... words) throws IOException {
         for (String w : words) writeWord(w);
         writeWord("");

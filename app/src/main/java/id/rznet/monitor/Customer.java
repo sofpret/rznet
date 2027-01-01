@@ -56,7 +56,7 @@ final class Customer {
         return iface.substring(7, iface.length() - 1);
     }
 
-    private static long number(String s) {
+    static long number(String s) {
         try { return Long.parseLong(s); } catch (NumberFormatException e) { return -1; }
     }
 

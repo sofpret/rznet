@@ -66,6 +66,8 @@ public class MainActivity extends Activity {
     private TextView oltState;
     private History history;
     private Map<String, Boolean> onlineState;      // worker: status online poll sebelumnya
+    private TextView pingButton;                   // tombol di halaman detail
+    private String pingAvg = "", pingLoss = "";    // hasil ping terakhir pelanggan yang dibuka
 
     // Hanya dipakai di thread worker.
     private RouterOsApi api;
@@ -440,6 +442,7 @@ public class MainActivity extends Activity {
         logAdapter = null;
         chart = null;
         spinner = null;
+        pingButton = null;
         onCount = offCount = null;
         title.setText(PAGES[page]);
         for (int i = 0; i < menu.length; i++) {
@@ -570,6 +573,7 @@ public class MainActivity extends Activity {
     private void detailPage(String name) {
         hideKeyboard();
         selected = name;
+        pingAvg = pingLoss = "";
         body.removeAllViews();
         detail.clear();
         title.setText("Detail");
@@ -601,6 +605,12 @@ public class MainActivity extends Activity {
         value(box, "Nama ONU");
         value(box, "MAC ONU");
         value(box, "Cocok lewat");
+        section(box, "Ping");
+        value(box, "Hasil ping");
+        value(box, "Packet loss");
+        pingButton = button("Ping pelanggan");
+        pingButton.setOnClickListener(v -> runPing());
+        box.addView(pingButton, margins(0, 10));
         section(box, "Riwayat");
         value(box, "Putus 24 jam");
         value(box, "Putus 7 hari");
@@ -651,6 +661,8 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         set("Putus 24 jam", String.valueOf(history.downCount(selected, now - 86400000L)));
         set("Putus 7 hari", String.valueOf(history.downCount(selected, now - 7L * 86400000L)));
+        set("Hasil ping", pingAvg);
+        set("Packet loss", pingLoss);
         toggle.setText(c.disabled ? "Aktifkan user" : "Nonaktifkan user");
         toggle.setTextColor(c.disabled ? GREEN : RED);
         toggle.setVisibility(c.id.isEmpty() ? View.GONE : View.VISIBLE);
@@ -699,6 +711,64 @@ public class MainActivity extends Activity {
                 }, enable ? "User diaktifkan" : "User dinonaktifkan", null))
                 .setNegativeButton("Batal", null)
                 .show();
+    }
+
+    /** Ping pelanggan dari router, empat paket. */
+    private void runPing() {
+        Customer c = customers.get(selected);
+        if (c == null) return;
+        if (!c.online || c.ip.isEmpty()) { toast("Pelanggan sedang offline"); return; }
+        final String ip = c.ip, who = c.name;
+        pingButton.setEnabled(false);
+        pingButton.setText("Menjalankan ping...");
+        worker.execute(() -> {
+            String avg = "", loss;
+            try {
+                if (api == null) connect();
+                Map<String, String> done = new HashMap<>();
+                List<Map<String, String>> reply = api.ping(ip, 4, done);
+                int received = 0, lost = 0;
+                double min = Double.MAX_VALUE, max = -1, sum = 0;
+                for (Map<String, String> row : reply) {
+                    String t = row.get("time");
+                    if (t != null && !t.isEmpty()) {
+                        try {                    // nilai seperti "12ms"
+                            double ms = Double.parseDouble(t.replace("ms", "").trim());
+                            received++; sum += ms; min = Math.min(min, ms); max = Math.max(max, ms);
+                        } catch (NumberFormatException ignored) { }
+                    } else if (!row.getOrDefault("status", "").isEmpty()) lost++;
+                }
+                if (received == 0 && done.containsKey("avg-rtt")) {
+                    // Sebagian firmware hanya melaporkan total di balasan akhir.
+                    int sent = (int) Customer.number(done.get("sent-packets"));
+                    String drop = done.getOrDefault("packet-loss", "").replace("%", "");
+                    avg = done.getOrDefault("min-rtt", "").replace("ms", "").trim() + "/"
+                            + done.get("avg-rtt").replace("ms", "").trim() + "/"
+                            + done.getOrDefault("max-rtt", "").replace("ms", "").trim() + " ms";
+                    loss = (drop.isEmpty() ? "" : drop + "% ") + "dari " + sent + " ping";
+                } else if (received > 0) {
+                    avg = String.format(Locale.ROOT, "%.0f/%.0f/%.0f ms", min, sum / received, max);
+                    loss = lost * 100 / (lost + received) + "% dari " + (lost + received) + " ping";
+                } else {
+                    int total = lost + received;
+                    loss = total == 0 ? "Tidak ada balasan" : "100% dari " + total + " ping";
+                }
+            } catch (Exception ex) {
+                disconnect();
+                loss = "Gagal: " + ex.getMessage();
+            }
+            final String a = avg, l = loss;
+            runOnUiThread(() -> {
+                if (!who.equals(selected)) return;   // pelanggan lain sudah dibuka
+                pingAvg = a;
+                pingLoss = l;
+                if (pingButton != null) {
+                    pingButton.setEnabled(true);
+                    pingButton.setText("Ping pelanggan");
+                }
+                updateDetail();
+            });
+        });
     }
 
     private void addUserPage() {
