@@ -1,6 +1,6 @@
 # rznet - Monitor jaringan
 
-Aplikasi Android tanpa server. Status PPPoE, trafik, log, dan detail pelanggan dari MikroTik (RouterOS v6), plus tes koneksi OLT.
+Aplikasi Android tanpa server. Status PPPoE, trafik, log, dan detail pelanggan dari MikroTik (RouterOS v6), plus tes koneksi OLT. Ping pelanggan dari router, riwayat redaman dan putus (tercatat hanya selama aplikasi terbuka), top trafik pelanggan, dan daftar ONU yang belum cocok ke pelanggan.
 
 ## Siapkan MikroTik (ganti subnet dan password)
 

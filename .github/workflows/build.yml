@@ -16,6 +16,6 @@ jobs:
         with: { gradle-version: "8.7" }
       - run: gradle --no-daemon :app:assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk rznet-monitor.apk
-      - run: gh release create "v0.6-${{ github.run_number }}" rznet-monitor.apk --title "RZNet Monitor build ${{ github.run_number }}" --notes "Status ONU: Up, Down, Pwr Down" --target "$GITHUB_SHA"
+      - run: gh release create "v0.7-${{ github.run_number }}" rznet-monitor.apk --title "RZNet Monitor build ${{ github.run_number }}" --notes "Riwayat redaman dan putus, ping pelanggan, ONU yatim, top trafik" --target "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
