@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private boolean oltBusy, oltFailed;
     private long oltAt, oltSaved;          // oltSaved: jam data redaman terakhir
     private TextView oltState;
+    private History history;
+    private Map<String, Boolean> onlineState;      // worker: status online poll sebelumnya
 
     // Hanya dipakai di thread worker.
     private RouterOsApi api;
@@ -129,6 +131,7 @@ public class MainActivity extends Activity {
         at.setMargins(dp(14), 0, dp(14), dp(12));
         root.addView(bar, at);
         loadOnus();
+        history = new History(this);
         setContentView(root);
         show(prefs.contains("host") ? 0 : 3);
     }
@@ -210,6 +213,12 @@ public class MainActivity extends Activity {
                 for (Customer c : result.values()) c.rate(previous.get(c.name), (at - previousAt) / 1000.0);
                 previous = result;
                 previousAt = at;
+                if (onlineState != null)
+                    for (Customer c : result.values())
+                        if (onlineState.getOrDefault(c.name, c.online) && !c.online)
+                            history.recordDown(c.name);   // hanya tercatat selama aplikasi terbuka
+                onlineState = new HashMap<>();
+                for (Customer c : result.values()) onlineState.put(c.name, c.online);
                 List<Map<String, String>> time = api.print("/system/clock/print");
                 List<Map<String, String>> log = wantLog
                         ? api.print("/log/print", "=.proplist=time,topics,message") : null;
@@ -252,7 +261,7 @@ public class MainActivity extends Activity {
                 oltBusy = false;
                 oltAt = SystemClock.elapsedRealtime();
                 oltFailed = list == null || list.isEmpty();
-                if (!oltFailed) { onus = list; saveOnus(ip); update(); }
+                if (!oltFailed) { onus = list; saveOnus(ip); update(); recordSignals(); }
                 showOltState();
             });
         });
@@ -321,6 +330,14 @@ public class MainActivity extends Activity {
 
     private static String signal(Customer c) {
         return c.onu == null || c.onu.rx == null ? "–" : String.format(Locale.ROOT, "%.1f", c.onu.rx);
+    }
+
+    /** Simpan contoh redaman tiap pelanggan, paling rapat tiap 5 menit. */
+    private void recordSignals() {
+        Map<String, Double> signals = new HashMap<>();
+        for (Customer c : customers.values())
+            if (c.onu != null && c.onu.rx != null) signals.put(c.name, c.onu.rx);
+        history.recordSignals(signals);
     }
 
     /** Halaman Bandwidth: baca satu interface saja supaya ringan. */
@@ -584,6 +601,16 @@ public class MainActivity extends Activity {
         value(box, "Nama ONU");
         value(box, "MAC ONU");
         value(box, "Cocok lewat");
+        section(box, "Riwayat");
+        value(box, "Putus 24 jam");
+        value(box, "Putus 7 hari");
+        LinearLayout chartCard = column(12);
+        chartCard.setBackground(shape(CARD, LINE, 18));
+        chartCard.addView(new SignalChart(this,
+                history.signalHistory(name, System.currentTimeMillis() - 7L * 86400000)),
+                new LinearLayout.LayoutParams(-1, dp(150)));
+        chartCard.addView(label("Redaman 7 hari terakhir", 12, MUTED, false));
+        box.addView(chartCard, margins(0, 10));
         TextView open = button("Buka router");
         open.setOnClickListener(v -> openRouter());
         box.addView(open, margins(0, 16));
@@ -621,6 +648,9 @@ public class MainActivity extends Activity {
         set("Nama ONU", c.onu == null ? "" : c.onu.name);
         set("MAC ONU", c.onu == null ? "" : c.onu.mac);
         set("Cocok lewat", c.onu == null ? "" : c.onu.matchedBy + (c.onu.unsure ? " – cek lagi" : ""));
+        long now = System.currentTimeMillis();
+        set("Putus 24 jam", String.valueOf(history.downCount(selected, now - 86400000L)));
+        set("Putus 7 hari", String.valueOf(history.downCount(selected, now - 7L * 86400000L)));
         toggle.setText(c.disabled ? "Aktifkan user" : "Nonaktifkan user");
         toggle.setTextColor(c.disabled ? GREEN : RED);
         toggle.setVisibility(c.id.isEmpty() ? View.GONE : View.VISIBLE);
