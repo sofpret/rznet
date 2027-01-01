@@ -68,6 +68,7 @@ public class MainActivity extends Activity {
     private Map<String, Boolean> onlineState;      // worker: status online poll sebelumnya
     private TextView pingButton;                   // tombol di halaman detail
     private String pingAvg = "", pingLoss = "";    // hasil ping terakhir pelanggan yang dibuka
+    private TextView oltCount;                     // hitungan ONU yatim di halaman pelanggan
 
     // Hanya dipakai di thread worker.
     private RouterOsApi api;
@@ -443,7 +444,7 @@ public class MainActivity extends Activity {
         chart = null;
         spinner = null;
         pingButton = null;
-        onCount = offCount = null;
+        onCount = offCount = oltCount = null;
         title.setText(PAGES[page]);
         for (int i = 0; i < menu.length; i++) {
             menu[i].setBackground(i == page ? shape(ACCENT, ACCENT, 22) : null);
@@ -465,6 +466,11 @@ public class MainActivity extends Activity {
         if (onCount != null) {
             onCount.setText(customers.isEmpty() ? "–" : String.valueOf(online));
             offCount.setText(customers.isEmpty() ? "–" : String.valueOf(customers.size() - online));
+        }
+        if (oltCount != null) {
+            int yatim = 0;
+            for (Onu o : onus) if (o.matchedBy.isEmpty()) yatim++;
+            oltCount.setText(onus.isEmpty() ? "–" : String.valueOf(yatim));
         }
         boolean ok = error.isEmpty() && clockBase >= 0;
         linkState.setText(!error.isEmpty() ? error : ok ? "● jam MikroTik" : "Belum tersambung");
@@ -491,6 +497,8 @@ public class MainActivity extends Activity {
         summary.setPadding(dp(16), dp(10), dp(12), dp(10));
         onCount = counter(summary, "Online", GREEN);
         offCount = counter(summary, "Offline", RED);
+        oltCount = counter(summary, "ONU yatim", ORANGE);
+        ((ViewGroup) oltCount.getParent()).setOnClickListener(v -> orphanPage());
         TextView add = button("+ User");
         add.setOnClickListener(v -> addUserPage());
         summary.addView(add);
@@ -769,6 +777,51 @@ public class MainActivity extends Activity {
                 updateDetail();
             });
         });
+    }
+
+    /** ONU di OLT yang tidak cocok ke pelanggan mana pun. */
+    private void orphanPage() {
+        hideKeyboard();
+        selected = "";                     // bukan nama pelanggan; updateDetail berhenti sendiri
+        body.removeAllViews();
+        detail.clear();
+        customerAdapter = null;
+        onCount = offCount = oltCount = null;
+        title.setText("ONU yatim");
+        LinearLayout box = column(14);
+        TextView back = label("← Kembali", 14, MUTED, false);
+        back.setPadding(0, 0, 0, dp(10));
+        back.setOnClickListener(v -> show(0));
+        box.addView(back);
+        box.addView(label("ONU terbaca di OLT tetapi tidak cocok ke pelanggan mana pun",
+                13, MUTED, false));
+        LinearLayout card = column(4);
+        card.setBackground(shape(CARD, LINE, 18));
+        List<Onu> yatim = new ArrayList<>();
+        for (Onu o : onus) if (o.matchedBy.isEmpty()) yatim.add(o);
+        if (yatim.isEmpty())
+            card.addView(label(onus.isEmpty() ? "OLT belum terbaca" : "Semua ONU sudah punya pelanggan",
+                    13, onus.isEmpty() ? MUTED : GREEN, false));
+        String pwr = prefs.getString("pwrcode", "");
+        for (Onu o : yatim) {
+            LinearLayout head = row();
+            head.setPadding(0, dp(6), 0, 0);
+            TextView port = label(o.port, 13, TEXT, true);
+            head.addView(port, new LinearLayout.LayoutParams(0, -2, 1));
+            String state = o.state(pwr);
+            TextView status = label(state.isEmpty() ? "–" : state, 13,
+                    state.equals("Up") ? GREEN : state.equals("Pwr Down") ? ORANGE : RED, true);
+            status.setGravity(Gravity.END);
+            head.addView(status, new LinearLayout.LayoutParams(-2, -2));
+            card.addView(head);
+            card.addView(label((o.name.isEmpty() ? "(tanpa nama)" : o.name) + "  ·  "
+                    + (o.mac.isEmpty() ? "MAC tidak terbaca" : o.mac), 13, MUTED, false));
+            card.addView(label(o.rx == null ? "Redaman tidak terbaca"
+                    : String.format(Locale.ROOT, "Redaman %.1f dBm", o.rx), 13,
+                    o.rx == null ? MUTED : signalColor(o.rx), false));
+        }
+        box.addView(card, margins(0, 10));
+        scroll(box);
     }
 
     private void addUserPage() {
